@@ -1,0 +1,185 @@
+#include "words.h"
+#include <algorithm>
+#include <cstring>
+#include <set>
+#include <sstream>
+#include "gap_search.h"
+extern "C" {
+#include "flite.h"
+#include "cst_lexicon.h"
+cst_lexicon *cmu_lex_init(void);
+}
+
+namespace sayline {
+namespace {
+constexpr int kLeft = 30, kRight = 3;  // words the model sees before and after
+std::string lower(std::string s) { for (char &c : s) if (c >= 'A' && c <= 'Z') c += 32; return s; }
+
+void lookup(const std::string &word, Phones &out) {
+    static cst_lexicon *lexicon = cmu_lex_init();
+    cst_val *found = lex_lookup(lexicon, word.c_str(), nullptr, nullptr);
+    for (const cst_val *v = found; v; v = val_cdr(v)) {
+        std::string p = val_string(val_car(v));
+        while (!p.empty() && p.back() >= '0' && p.back() <= '9') p.pop_back();  // stress
+        out.push_back(p);
+    }
+    delete_val(found);
+}
+}  // namespace
+
+Phones phones(const std::string &text) {
+    Phones out;
+    for (const auto &raw : splitWords(lower(text))) {
+        std::string w;
+        for (char c : raw) if ((c >= 'a' && c <= 'z') || c == '\'') w += c;
+        if (w.empty()) { for (char c : raw) out.push_back(std::string(1, c)); continue; }
+        // No vowel: spelled out, like STT.
+        if (w.find_first_of("aeiouy") == std::string::npos) {
+            static const std::map<char, Phones> names{
+                {'b', {"b", "iy"}}, {'c', {"s", "iy"}}, {'d', {"d", "iy"}}, {'f', {"eh", "f"}}, {'g', {"jh", "iy"}},
+                {'h', {"ey", "ch"}}, {'j', {"jh", "ey"}}, {'k', {"k", "ey"}}, {'l', {"eh", "l"}}, {'m', {"eh", "m"}},
+                {'n', {"eh", "n"}}, {'p', {"p", "iy"}}, {'q', {"k", "y", "uw"}}, {'r', {"aa", "r"}}, {'s', {"eh", "s"}},
+                {'t', {"t", "iy"}}, {'v', {"v", "iy"}}, {'w', {"d", "ah", "b", "ax", "l", "y", "uw"}},
+                {'x', {"eh", "k", "s"}}, {'z', {"z", "iy"}}};
+            for (char c : w) if (const auto it = names.find(c); it != names.end()) out.insert(out.end(), it->second.begin(), it->second.end());
+        } else lookup(w, out);
+    }
+    return out;
+}
+double soundDistance(const Phones &a, const Phones &b) {
+    static const std::set<std::string> vowels{"aa", "ae", "ah", "ao", "aw", "ax", "ay", "eh", "er", "ey", "ih", "iy", "ow", "oy", "uh", "uw", "axr", "ix"};
+    if (a.empty() || b.empty()) return 1;
+    std::vector<double> row(b.size() + 1);
+    for (size_t j = 0; j < row.size(); ++j) row[j] = double(j);
+    for (size_t i = 1; i <= a.size(); ++i) {
+        double diagonal = row[0];
+        row[0] = double(i);
+        for (size_t j = 1; j <= b.size(); ++j) {
+            const double change = a[i - 1] == b[j - 1] ? 0 : vowels.count(a[i - 1]) && vowels.count(b[j - 1]) ? 0.5 : 1;
+            const double value = std::min({row[j] + 1, row[j - 1] + 1, diagonal + change});
+            diagonal = row[j];
+            row[j] = value;
+        }
+    }
+    return row.back() / double(std::max(a.size(), b.size()));
+}
+std::vector<std::string> limitWords(const std::vector<std::string> &entries, int *ignored) {
+    if (ignored) *ignored = 0;
+    std::vector<std::string> out;
+    for (const auto &w : entries) {
+        if (w.empty() || std::find(out.begin(), out.end(), w) != out.end()) continue;
+        if (out.size() < kMaxListed && w.size() <= kMaxListedBytes) out.push_back(w);
+        else if (ignored) ++*ignored;
+    }
+    return out;
+}
+std::vector<std::string> parseWordList(const std::string &text, int *ignored) {
+    std::vector<std::string> entries;
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+        line = joinWords(splitWords(line));
+        if (line.empty() || line[0] != '#') entries.push_back(line);
+    }
+    return limitWords(entries, ignored);
+}
+namespace { constexpr size_t kNameListBytes = 600; }
+bool nameListFits(const std::vector<std::string> &words) { return joinWords(words).size() + words.size() <= kNameListBytes; }
+std::string nameList(const std::vector<std::string> &words, const std::vector<std::string> &first) {
+    auto order = first;
+    for (const auto &w : words) if (std::find(first.begin(), first.end(), w) == first.end()) order.push_back(w);
+    std::string s;
+    for (const auto &w : order) {
+        if (s.size() + w.size() + 2 > kNameListBytes) break;
+        s += (s.empty() ? "" : ", ") + w;
+    }
+    return "Names used in this text: " + s + ".";
+}
+
+WordCorrector::WordCorrector(Lm &lm, std::vector<std::string> listed) : m_lm(lm), m_listed(std::move(listed)) {
+    for (const auto &w : m_listed) {
+        m_spellings[lower(w)].push_back(w);
+        m_longest = std::max(m_longest, splitWords(w).size());
+    }
+}
+const Phones &WordCorrector::sound(const std::string &text) {
+    const auto it = m_sounds.find(text);
+    if (it != m_sounds.end()) return it->second;
+    if (m_sounds.size() > 20000) m_sounds.clear();
+    return m_sounds[text] = phones(text);
+}
+bool WordCorrector::listedAt(const std::vector<std::string> &words, size_t i, Candidate &found) const {
+    for (size_t n = std::min(m_longest, words.size() - i); n > 0; --n) {
+        const auto heard = joinWords(words, i, i + n);
+        for (const auto &text : {heard, withoutPossessive(heard)}) {
+            const auto it = m_spellings.find(lower(text));
+            if (it == m_spellings.end()) continue;
+            // Of two entries that differ in capitals, the one heard stays.
+            const auto same = std::find(it->second.begin(), it->second.end(), text);
+            const auto &w = same != it->second.end() ? *same : it->second.front();
+            found = {0, int(n), heard, w + heard.substr(text.size()), w};
+            return true;
+        }
+    }
+    return false;
+}
+bool WordCorrector::candidate(const std::vector<std::string> &words, size_t i, Candidate &best) {
+    if (listedAt(words, i, best)) return true;
+    best.distance = 2;
+    std::string heard;
+    for (size_t n = 1; n <= 3 && i + n <= words.size(); ++n) {
+        heard += (n > 1 ? " " : "") + words[i + n - 1];
+        Candidate inside;  // a span that reaches into a listed word is not replaced
+        if (n > 1 && listedAt(words, i + n - 1, inside)) break;
+        const auto bare = withoutPossessive(heard);
+        for (const auto &w : m_listed) {
+            if (n > splitWords(w).size() + 2) continue;
+            const double d = soundDistance(Phones(sound(bare)), sound(w));
+            if (d <= maxDistance && d < best.distance) best = {d, int(n), heard, w + heard.substr(bare.size()), w};
+        }
+    }
+    return best.distance <= 1;
+}
+double WordCorrector::gain(const std::vector<std::string> &left, const Candidate &c, const std::string &right) {
+    std::vector<std::string> near(left.end() - long(std::min(left.size(), size_t(kLeft))), left.end());
+    for (auto &w : near) if (w.size() > 64) w = "…";  // an endless "word" would fill the model's memory
+    const auto before = joinWords(near);
+    const std::string space = left.empty() ? "" : " ", after = right.empty() || right.size() > 256 ? "" : " " + right;
+    // Only this name: with others next to it, right and wrong swaps score closer together.
+    m_lm.setPreamble(1, nameList({c.name}) + "\n\n");
+    m_lm.context(1, before);
+    const auto lps = m_lm.continuations(1, {space + c.heard + after, space + c.listed + after});
+    return lps[1] - lps[0];
+}
+WordCorrector::Result WordCorrector::apply(const std::vector<std::string> &words, int stable, bool flush) {
+    Result r{{}, -1};
+    for (size_t i = 0; i < words.size();) {
+        if (int(i) >= stable && r.stable < 0) r.stable = int(r.words.size());
+        Candidate c, later;
+        bool have = r.stable < 0 && candidate(words, i, c);
+        // "the Danosh": the better match starts one or two words later
+        if (have)
+            for (size_t j = i + 1; j < i + size_t(c.length); ++j)
+                if (candidate(words, j, later) && later.distance < c.distance) have = false;
+        if (!have || c.heard == c.listed) {
+            const size_t n = have ? size_t(c.length) : 1;
+            for (size_t k = 0; k < n; ++k) r.words.push_back(words[i + k]);
+            i += n;
+            continue;
+        }
+        const size_t end = i + size_t(c.length);
+        const auto key = lower(joinWords(r.words, r.words.size() > 8 ? r.words.size() - 8 : 0)) + "\n" + lower(c.heard) + "\n" + c.listed;
+        auto it = m_decided.find(key);
+        if (it == m_decided.end()) {
+            if (int(end) + kRight > stable && !flush) { r.stable = int(r.words.size()); continue; }  // wait for more words
+            // Only the capitals differ: keep lower case only if clearly right (Mark / mark).
+            const double need = lower(c.heard) == lower(c.listed) ? -caseMargin : margin;
+            it = m_decided.emplace(key, gain(r.words, c, joinWords(words, end, end + size_t(kRight))) > need).first;
+        }
+        if (it->second) for (const auto &w : splitWords(c.listed)) r.words.push_back(w);
+        else for (size_t k = i; k < end; ++k) r.words.push_back(words[k]);
+        i = end;
+    }
+    if (r.stable < 0) r.stable = int(r.words.size());
+    return r;
+}
+}  // namespace sayline

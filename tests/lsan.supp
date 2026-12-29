@@ -1,0 +1,3 @@
+# Process-lifetime allocations inside system libraries, never our code.
+leak:libfontconfig
+leak:libdbus-1

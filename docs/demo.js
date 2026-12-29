@@ -2,196 +2,176 @@
 
 (() => {
   const demo = document.querySelector("#demo");
-  const handle = document.querySelector("#drag-handle");
-  const transcript = document.querySelector("#transcript");
+  const notch = document.querySelector("#notch");
+  const topRow = notch.querySelector(".notch-top");
+  const panel = document.querySelector("#panel");
+  const status = document.querySelector("#status");
+  const formattedText = document.querySelector("#formatted");
+  const pendingText = document.querySelector("#pending");
   const toggle = document.querySelector("#demo-toggle");
   const toggleLabel = document.querySelector("#toggle-label");
   const hint = document.querySelector("#demo-hint");
   const announcement = document.querySelector("#announcement");
-  const punctuation = document.querySelector("#punctuation");
   const replay = document.querySelector("#replay");
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  // Each step pairs simulated recognized speech with its formatted output.
+
+  // Each segment is what the recogniser hears, then the text the formatter settles on for it.
+  // Spoken words such as "comma" or "full stop" are plain words, so they are kept as words.
   const samples = [
-    [["Hello", "Hello"], [" comma", ","], [" world", " world"], [" full stop", "."],
-      [" next paragraph", "\n\n"], [" zero point two", "0.2"]],
-    [["start key point", "- "], [" First idea", "First idea"],
-      [" next point", "\n- "], [" Second idea", "Second idea"],
-      [" stop key point", "\n"], [" Back to ordinary text", "Back to ordinary text"]],
-    [["caps lock on", ""], ["hello", "HELLO"], [" world", " WORLD"],
-      [" caps lock off", ""], [" normal casing", " normal casing"], [" full stop", "."]],
-    [["Hello", "Hello"], [" space", " "], [" worldx", "worldx"],
-      [" backspace", "\b"], [" exclamation mark", "!"],
-      [" new line", "\n"], [" literal comma", "Comma"]]
+    [
+      { heard: "hello world this is the new notch", text: "Hello world. This is the new notch." },
+      { heard: "it grows as I speak and keeps the newest line in view", text: "It grows as I speak, and it keeps the newest line in view." },
+      { heard: "comma full stop and new line are just words", text: "Comma, full stop, and new line are just words." },
+      { heard: "the text is pasted once when I stop", text: "\nThe text is pasted once when I stop." }
+    ],
+    [
+      { heard: "things to buy one milk two eggs three bread", text: "Things to buy:\n1. Milk\n2. Eggs\n3. Bread." }
+    ],
+    [
+      { heard: "we tested nemo tron on the laptop", text: "We tested Nemotron on the laptop." },
+      { heard: "nothing is typed until I stop", text: "Nothing is typed until I stop." }
+    ]
   ];
-  const help = document.querySelector("#command-help");
-  const guide = document.querySelector("#command-guide");
-  const closeGuideButton = document.querySelector("#close-guide");
-  const guideTables = document.querySelector("#guide-tables");
-  guideTables.append(
-    ...Array.from(document.querySelector("#command-tables").children, table => table.cloneNode(true))
-  );
-  const compactLabels = new Map([
-    ["open quote / close quote", "open / close quote"],
-    ["open parenthesis / close parenthesis", "open / close parenthesis"],
-    ["open bracket / close bracket", "open / close bracket"],
-    ["Delete one character from this dictation", "Delete 1 character"],
-    ["new paragraph / next paragraph", "new / next paragraph"],
-    ["point + single digit or digit word", "point + digit"],
-    ["Decimal: zero point two → 0.2", "Decimal: 0.2"],
-    ["UPPERCASE dictated text", "UPPERCASE"],
-    ["caps lock off / caps lock of", "caps lock off / of"],
-    ["Return to normal casing", "Normal casing"],
-    ["Next - item, only while list mode is on", "Next - item (list on)"],
-    ["End list; start a plain new line", "End list; new line"],
-    ["Keep the command words: literal comma → comma", "Keep command words"]
-  ]);
-  for (const cell of guideTables.querySelectorAll("td")) {
-    if (compactLabels.has(cell.textContent)) cell.textContent = compactLabels.get(cell.textContent);
-  }
-  let showGuideTimer;
-  let hideGuideTimer;
 
-  function positionGuide() {
-    const rect = demo.getBoundingClientRect();
-    const above = Math.max(0, rect.top - 12);
-    const below = Math.max(0, window.innerHeight - rect.bottom - 12);
-    const useAbove = above >= below;
-    guide.style.maxHeight = `${Math.min(560, Math.max(above, below) - 8)}px`;
-    guide.style.left = `${Math.max(12, Math.min(rect.right - guide.offsetWidth, viewport().width - guide.offsetWidth - 12))}px`;
-    guide.style.top = `${useAbove ? Math.max(12, rect.top - guide.offsetHeight - 8) : rect.bottom + 8}px`;
-  }
+  const START_DELAY_MS = 450;
+  const COMMIT_DELAY_MS = 380;
+  const CLOSE_DELAY_MS = 1400;
+  const HIDE_DELAY_MS = 320;
 
-  function closeGuide(restoreFocus = false) {
-    clearTimeout(showGuideTimer);
-    clearTimeout(hideGuideTimer);
-    guide.hidden = true;
-    help.setAttribute("aria-expanded", "false");
-    if (restoreFocus) help.focus({ preventScroll: true });
-  }
-
-  function openGuide() {
-    if (demo.hidden) return;
-    clearTimeout(hideGuideTimer);
-    guide.hidden = false;
-    help.setAttribute("aria-expanded", "true");
-    positionGuide();
-  }
-
-  function scheduleHideGuide() {
-    clearTimeout(showGuideTimer);
-    clearTimeout(hideGuideTimer);
-    hideGuideTimer = setTimeout(() => {
-      if (!guide.matches(":hover") && !help.matches(":hover")
-          && !guide.contains(document.activeElement) && document.activeElement !== help) closeGuide();
-    }, 250);
-  }
-
-  help.addEventListener("pointerenter", event => {
-    if (event.pointerType === "touch") return;
-    clearTimeout(hideGuideTimer);
-    clearTimeout(showGuideTimer);
-    showGuideTimer = setTimeout(openGuide, 2000);
-  });
-  help.addEventListener("pointerleave", scheduleHideGuide);
-  help.addEventListener("click", () => guide.hidden ? openGuide() : closeGuide());
-  help.addEventListener("focusout", scheduleHideGuide);
-  guide.addEventListener("pointerenter", () => clearTimeout(hideGuideTimer));
-  guide.addEventListener("pointerleave", scheduleHideGuide);
-  guide.addEventListener("focusout", scheduleHideGuide);
-  closeGuideButton.addEventListener("click", () => closeGuide(true));
-  document.addEventListener("pointerdown", event => {
-    if (!guide.contains(event.target) && !help.contains(event.target)) closeGuide();
-  });
   let previousSample = -1;
-  let words = [];
-  let wordCount = 0;
-  let timer;
-  let position = null;
-  let drag = null;
+  let queue = [];
+  let heardWords = [];   // recognised words not yet formatted
+  let formatted = "";    // text already formatted
+  let view = "notch";
+  let state = "closed";  // closed | running | done
+  let timer = 0;
+  let closeTimer = 0;
+  let hideTimer = 0;
   let focusBeforeOpen = null;
 
   function announce(message) {
     announcement.textContent = message;
   }
 
-  function viewport() {
-    return { width: document.documentElement.clientWidth, height: window.innerHeight };
+  function joinText(before, text) {
+    if (!before) return text;
+    return text.startsWith("\n") ? before + text : `${before} ${text}`;
   }
 
-  function moveTo(x, y) {
-    const { width, height } = viewport();
-    position = {
-      x: Math.max(16, Math.min(x, width - demo.offsetWidth - 16)),
-      y: Math.max(16, Math.min(y, height - demo.offsetHeight - 16))
-    };
-    demo.style.transform = `translate(${position.x}px, ${position.y}px)`;
-    if (!guide.hidden) positionGuide();
+  function buildEvents(segments) {
+    const events = [];
+    for (const segment of segments) {
+      for (const word of segment.heard.split(" ")) events.push({ type: "word", text: word });
+      events.push({ type: "commit", text: segment.text });
+    }
+    return events;
   }
 
-  function renderTranscript() {
-    const steps = words.slice(0, wordCount);
-    const enabled = punctuation.getAttribute("aria-pressed") === "true";
-    const raw = steps.map(step => step[0]).join("");
-    const formatted = steps.reduce((text, step) => step[1] === "\b"
-      ? Array.from(text).slice(0, -1).join("") : text + step[1], "");
-    transcript.textContent = enabled ? formatted.replace(/\n+/g, " ") : raw;
-    transcript.title = enabled ? formatted : raw;
-    transcript.scrollLeft = transcript.scrollWidth;
+  function setView(next) {
+    view = next;
+    notch.dataset.view = next;
   }
 
-  function finishSample() {
-    clearTimeout(timer);
-    wordCount = words.length;
-    renderTranscript();
-    demo.classList.remove("is-playing");
-    announce(`Sample transcript: ${transcript.textContent}. Drag the bar or use arrow keys to move it. Escape closes the demo.`);
+  function setStatus(text) {
+    status.textContent = text;
   }
 
-  function typeNextWord() {
-    wordCount += 1;
-    renderTranscript();
-    if (wordCount >= words.length) {
-      finishSample();
+  // Keep the shape at its natural height, but never taller than half the screen.
+  function fit() {
+    if (view === "open") {
+      const maximum = Math.floor(window.innerHeight * 0.5);
+      const natural = topRow.offsetHeight + panel.scrollHeight;
+      notch.style.height = `${Math.min(natural, maximum)}px`;
+      panel.scrollTop = panel.scrollHeight;
     } else {
-      timer = setTimeout(typeNextWord, 170 + Math.random() * 130);
+      notch.style.height = `${topRow.offsetHeight}px`;
     }
   }
 
-  function playSample() {
+  function render() {
+    formattedText.textContent = formatted;
+    const gap = formatted && heardWords.length && !formatted.endsWith("\n") ? " " : "";
+    pendingText.textContent = heardWords.length ? gap + heardWords.join(" ") : "";
+    fit();
+  }
+
+  function step() {
+    const event = queue.shift();
+    if (!event) {
+      stop();
+      return;
+    }
+    if (event.type === "word") {
+      heardWords.push(event.text);
+      if (view !== "open") setView("open");
+    } else {
+      formatted = joinText(formatted, event.text);
+      heardWords = [];
+    }
+    render();
+    const wait = event.type === "word" ? 170 + Math.random() * 130 : COMMIT_DELAY_MS;
+    timer = setTimeout(step, wait);
+  }
+
+  // Ends the sample: the last words are finished, the text is pasted once, then the notch closes.
+  function stop() {
     clearTimeout(timer);
+    if (state !== "running") return;
+    for (const event of queue) {
+      if (event.type === "word") {
+        heardWords.push(event.text);
+      } else {
+        formatted = joinText(formatted, event.text);
+        heardWords = [];
+      }
+    }
+    queue = [];
+    if (heardWords.length) {
+      const tail = heardWords.join(" ");
+      formatted = joinText(formatted, `${tail.charAt(0).toUpperCase()}${tail.slice(1)}.`);
+      heardWords = [];
+    }
+    state = "done";
+    notch.classList.remove("is-live");
+    // With reduced motion the finished text stays on screen until the viewer closes the demo.
+    setView(reducedMotion.matches ? "open" : "notch");
+    render();
+    setStatus("Pasted");
+    announce(`Pasted once at the cursor. Sample transcript: ${formatted}`);
+    if (!reducedMotion.matches) closeTimer = setTimeout(closeDemo, CLOSE_DELAY_MS);
+  }
+
+  function play() {
+    clearTimeout(timer);
+    clearTimeout(closeTimer);
     // Pick a fresh sample on each replay without repeating the last one.
     const next = previousSample < 0
       ? Math.floor(Math.random() * samples.length)
       : (previousSample + 1 + Math.floor(Math.random() * (samples.length - 1))) % samples.length;
     previousSample = next;
-    words = samples[next];
-    wordCount = 0;
-    transcript.textContent = "Ready when you are…";
+    queue = buildEvents(samples[next]);
+    formatted = "";
+    heardWords = [];
+    state = "running";
+    notch.classList.add("is-live");
+    setView("notch");
+    setStatus("Listening…");
+    render();
     announce("Playing a simulated dictation sample. No microphone is used.");
     if (reducedMotion.matches) {
-      finishSample();
+      stop();
       return;
     }
-    demo.classList.add("is-playing");
-    timer = setTimeout(typeNextWord, 450);
-  }
-
-  function endDrag() {
-    if (!drag) return;
-    const { id } = drag;
-    drag = null;
-    demo.classList.remove("is-dragging");
-    if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id);
+    timer = setTimeout(step, START_DELAY_MS);
   }
 
   function closeDemo() {
-    const shouldRestoreFocus = demo.contains(document.activeElement) || guide.contains(document.activeElement);
-    closeGuide();
     clearTimeout(timer);
-    endDrag();
-    demo.hidden = true;
-    demo.classList.remove("is-playing");
+    clearTimeout(closeTimer);
+    if (state === "closed" || demo.hidden) return;
+    const shouldRestoreFocus = demo.contains(document.activeElement);
+    state = "closed";
+    notch.classList.remove("is-live", "is-in");
     toggle.setAttribute("aria-expanded", "false");
     toggleLabel.textContent = "Try the demo";
     hint.textContent = "Click above or press the shortcut.";
@@ -200,39 +180,36 @@
       const target = focusBeforeOpen?.isConnected && focusBeforeOpen !== document.body ? focusBeforeOpen : toggle;
       target.focus({ preventScroll: true });
     }
+    hideTimer = setTimeout(() => {
+      if (state === "closed") demo.hidden = true;
+    }, reducedMotion.matches ? 0 : HIDE_DELAY_MS);
   }
 
   function openDemo() {
-    focusBeforeOpen = document.activeElement;
-    demo.hidden = false;
-    const { width, height } = viewport();
-    if (position) {
-      moveTo(position.x, position.y);
-    } else {
-      moveTo(width > 1000 ? width * 0.56 : (width - demo.offsetWidth) / 2,
-        width > 1000 ? height * 0.57 : height - demo.offsetHeight - 76);
+    clearTimeout(hideTimer);
+    if (demo.hidden) {
+      focusBeforeOpen = document.activeElement;
+      demo.hidden = false;
+      // Read the hidden start position first so the slide-out transition runs.
+      notch.classList.remove("is-in");
+      void notch.offsetHeight;
     }
+    notch.classList.add("is-in");
     toggle.setAttribute("aria-expanded", "true");
     toggleLabel.textContent = "Close demo";
-    hint.textContent = "Drag the bar anywhere. Press Esc to close.";
-    handle.focus({ preventScroll: true });
-    playSample();
+    hint.textContent = "Press Ctrl+Space to stop and paste early. Press Esc to close.";
+    play();
   }
 
   function toggleDemo() {
-    if (demo.hidden) openDemo();
-    else closeDemo();
+    if (state === "running") stop();
+    else if (state === "done") closeDemo();
+    else openDemo();
   }
 
   toggle.addEventListener("click", toggleDemo);
   toggle.disabled = false;
-  replay.addEventListener("click", playSample);
-  punctuation.addEventListener("click", () => {
-    const enabled = punctuation.getAttribute("aria-pressed") !== "true";
-    punctuation.setAttribute("aria-pressed", String(enabled));
-    if (wordCount > 0) renderTranscript();
-    announce(`Spoken punctuation ${enabled ? "on" : "off"} in the sample.`);
-  });
+  replay.addEventListener("click", play);
 
   document.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
@@ -240,49 +217,19 @@
     if (isShortcut) {
       event.preventDefault();
       if (!event.repeat) toggleDemo();
-    } else if (event.key === "Escape" && !demo.hidden) {
+    } else if (event.key === "Escape" && state !== "closed") {
       event.preventDefault();
-      if (!guide.hidden) closeGuide(guide.contains(document.activeElement));
-      else closeDemo();
+      closeDemo();
     }
   });
 
-  handle.addEventListener("keydown", (event) => {
-    if (event.target !== handle || event.ctrlKey || event.metaKey || event.altKey) return;
-    const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-    const direction = directions[event.key];
-    if (!direction) return;
-    event.preventDefault();
-    const step = event.shiftKey ? 32 : 12;
-    moveTo(position.x + direction[0] * step, position.y + direction[1] * step);
-  });
-
-  handle.addEventListener("pointerdown", (event) => {
-    if (!event.isPrimary || event.button !== 0 || event.target.closest("button")) return;
-    closeGuide();
-    drag = { id: event.pointerId, x: event.clientX - position.x, y: event.clientY - position.y };
-    handle.setPointerCapture(event.pointerId);
-    handle.focus({ preventScroll: true });
-    demo.classList.add("is-dragging");
-  });
-  handle.addEventListener("pointermove", (event) => {
-    if (drag?.id !== event.pointerId) return;
-    moveTo(event.clientX - drag.x, event.clientY - drag.y);
-  });
-  handle.addEventListener("pointerup", endDrag);
-  handle.addEventListener("pointercancel", endDrag);
-  handle.addEventListener("lostpointercapture", endDrag);
-  window.addEventListener("blur", endDrag);
   window.addEventListener("resize", () => {
-    if (!demo.hidden && position) {
-      endDrag();
-      moveTo(position.x, position.y);
-    }
+    if (!demo.hidden) fit();
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden && !demo.hidden) finishSample();
+    if (document.hidden) stop();
   });
   reducedMotion.addEventListener("change", () => {
-    if (reducedMotion.matches && !demo.hidden) finishSample();
+    if (reducedMotion.matches) stop();
   });
 })();

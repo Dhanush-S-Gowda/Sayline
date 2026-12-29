@@ -3,12 +3,7 @@
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <meta
-            name="description"
-            content="Give your keyboard a breather. Sayline brings live, local voice typing to KDE Plasma on Wayland. Try the interactive preview."
-        />
         <meta name="theme-color" content="#f7f9fc" />
-        <title>Sayline - Give your keyboard a breather.</title>
         <link rel="icon" type="image/png" href="assets/sayline.png" />
 
         <!-- Primary Meta Tags -->
@@ -73,13 +68,9 @@
                 --color-accent-ink: oklch(100% 0 0);
                 --color-hover: oklch(94% 0.012 250);
                 --color-focus: oklch(49% 0.2 256);
-                --color-bar-top: oklch(31% 0 0);
-                --color-bar-bottom: oklch(25% 0 0);
-                --color-bar-rule: oklch(38% 0 0);
-                --color-bar-ink: oklch(88% 0.012 240);
-                --color-bar-divider: oklch(46% 0 0);
-                --color-bar-button: oklch(34% 0 0);
-                --color-bar-hover: oklch(41% 0 0);
+                --color-notch: oklch(0% 0 0);
+                --color-notch-ink: oklch(96% 0.005 250);
+                --color-notch-pending: oklch(64% 0.012 250);
                 --color-wave: oklch(68% 0.17 252);
                 --color-shadow: oklch(20% 0.02 258 / 0.16);
                 --color-transparent: transparent;
@@ -107,7 +98,6 @@
                 --text-tagline: clamp(1.25rem, 2.3vw, 1.75rem);
                 --text-display: clamp(4.5rem, 9vw, 7rem);
                 --radius-control: 0.5rem;
-                --radius-bar: 0.875rem;
                 --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
                 --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
                 --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
@@ -291,43 +281,55 @@
             }
             .demo {
                 position: fixed;
-                left: 0;
+                left: 50%;
                 top: 0;
                 z-index: var(--z-overlay);
-                width: min(484px, calc(100% - 32px));
+                width: min(480px, calc(100% - 32px));
+                transform: translateX(-50%);
             }
             [hidden] {
                 display: none !important;
             }
-            .dictation-bar {
+
+            /* The notch: one black shape that slides out of the top edge and grows downwards. */
+            .notch {
+                display: flex;
+                flex-direction: column;
+                width: 240px;
+                max-width: 100%;
+                height: 44px;
+                margin: 0 auto;
+                overflow: hidden;
+                border-radius: 0 0 22px 22px;
+                background: var(--color-notch);
+                color: var(--color-notch-ink);
+                box-shadow: 0 10px 30px var(--color-shadow);
+                transform: translateY(-100%);
+                transition:
+                    transform 360ms var(--ease-out),
+                    width 260ms var(--ease-out),
+                    height 260ms var(--ease-out);
+            }
+            .notch.is-in {
+                transform: translateY(0);
+            }
+            .notch[data-view="open"] {
+                width: 100%;
+                border-radius: 0 0 20px 20px;
+            }
+            .notch-top {
                 display: flex;
                 align-items: center;
+                flex: 0 0 44px;
                 gap: var(--space-sm);
-                height: 48px;
-                padding: 0 7px 0 12px;
-                border: 1px solid var(--color-bar-rule);
-                border-radius: var(--radius-bar);
-                background: linear-gradient(
-                    var(--color-bar-top),
-                    var(--color-bar-bottom)
-                );
-                color: var(--color-bar-ink);
-                box-shadow: 0 8px 24px var(--color-shadow);
-                cursor: grab;
-                touch-action: none;
-                user-select: none;
-            }
-            .dictation-bar:focus-visible {
-                outline-color: var(--color-accent);
-            }
-            .demo.is-dragging .dictation-bar {
-                cursor: grabbing;
+                height: 44px;
+                padding: 0 8px 0 16px;
             }
             .waveform {
                 display: flex;
                 align-items: center;
                 justify-content: space-between;
-                flex: 0 0 60px;
+                flex: 0 0 56px;
                 height: 24px;
             }
             .waveform i {
@@ -344,7 +346,7 @@
             .waveform i:nth-child(3n + 1) {
                 height: 10px;
             }
-            .demo.is-playing .waveform i {
+            .notch.is-live .waveform i {
                 animation: waveform 700ms var(--ease-in-out) infinite alternate;
             }
             .waveform i:nth-child(2n) {
@@ -353,65 +355,53 @@
             .waveform i:nth-child(3n) {
                 animation-delay: -150ms;
             }
-            .bar-divider {
-                width: 1px;
-                height: 22px;
-                flex-shrink: 0;
-                background: var(--color-bar-divider);
-            }
-            .transcript {
+            .status {
                 flex: 1;
                 min-width: 0;
                 overflow: hidden;
-                white-space: nowrap;
+                color: var(--color-notch-ink);
                 font-size: var(--text-sm);
                 line-height: 1.4;
-            }
-            .punctuation {
-                display: grid;
-                place-items: center;
-                position: relative;
-                width: 32px;
-                height: 32px;
-                flex-shrink: 0;
-                padding: 0;
-                border: 1px solid var(--color-bar-rule);
-                border-radius: var(--radius-control);
-                background: var(--color-bar-button);
-                color: var(--color-bar-ink);
-            }
-            .punctuation::before {
-                content: "";
-                position: absolute;
-                inset: -6px;
-            }
-            .punctuation[aria-pressed="true"] {
-                background: var(--color-wave);
-                color: var(--color-ink);
-            }
-            .punctuation:focus-visible {
-                outline-color: var(--color-wave);
-                outline-offset: 1px;
-            }
-            .demo-caption {
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                gap: var(--space-xs);
-                padding: 4px 6px;
-                color: var(--color-muted);
-                font-size: var(--text-sm);
+                white-space: nowrap;
+                text-overflow: ellipsis;
             }
             #replay {
+                display: none;
+                align-items: center;
                 min-height: 44px;
                 padding: 0 var(--space-xs);
                 border: 0;
                 background: var(--color-transparent);
-                color: var(--color-accent);
+                color: var(--color-wave);
                 white-space: nowrap;
+            }
+            .notch[data-view="open"] #replay {
+                display: inline-flex;
             }
             #replay:active {
                 transform: translateY(1px);
+            }
+            .notch-panel {
+                display: none;
+                flex: 1 1 auto;
+                min-height: 0;
+                overflow-y: auto;
+                padding: 0 16px 14px;
+                scrollbar-width: thin;
+                scrollbar-color: var(--color-notch-pending) transparent;
+            }
+            .notch[data-view="open"] .notch-panel {
+                display: block;
+            }
+            .transcript {
+                white-space: pre-wrap;
+                overflow-wrap: anywhere;
+                color: var(--color-notch-ink);
+                font-size: var(--text-body);
+                line-height: 1.5;
+            }
+            .pending {
+                color: var(--color-notch-pending);
             }
             .sr-only {
                 position: absolute;
@@ -437,14 +427,6 @@
                 }
                 #demo-toggle:hover {
                     background: var(--color-hover);
-                    color: var(--color-ink);
-                }
-                .punctuation:hover {
-                    background: var(--color-bar-hover);
-                    color: var(--color-bar-ink);
-                }
-                .punctuation[aria-pressed="true"]:hover {
-                    background: var(--color-wave);
                     color: var(--color-ink);
                 }
                 #replay:hover {
@@ -481,9 +463,6 @@
                 }
                 .demo-controls {
                     margin-top: var(--space-lg);
-                }
-                .demo-caption {
-                    font-size: 0.75rem;
                 }
                 .page-footer > span {
                     max-width: 9rem;
@@ -734,7 +713,7 @@
                 }
             }
 
-            /* Keep the existing hero; let the command reference continue below it. */
+            /* Keep the existing hero; let the feature summary continue below it. */
             html, body { overflow: visible; }
             body { height: auto; min-height: 100dvh; }
             main { flex: none; min-height: min(680px, calc(100dvh - 100px)); }
@@ -744,51 +723,17 @@
             }
             .formatting-section h2 { font-family: var(--font-display); line-height: 1.2; }
             .formatting-section p { max-width: 72ch; margin-bottom: var(--space-md); color: var(--color-body); }
-            .formatting-intro { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; margin-block: var(--space-lg); align-items: start; }
-            .formatting-intro h3 { margin: 0 0 var(--space-xs); font-size: var(--text-base); }
-            .formatting-intro p { max-width: none; }
-            .literal-note { padding: var(--space-lg); border-left: 3px solid var(--color-accent); background: var(--color-key); }
-            .literal-note p:last-child { margin-bottom: 0; }
             .release-note { margin-bottom: var(--space-xl); }
             .release-note h2 { font-size: var(--text-sm); color: var(--color-accent); }
-            code { font-family: var(--font-key); font-size: 0.9em; }
-            .formatting-section code { color: var(--color-accent); font-weight: 600; background: var(--color-hover); padding: 1px 4px; border-radius: 3px; }
-            .command-tables td:first-child { color: var(--color-accent); font-family: var(--font-key); font-size: 0.9em; }
-            .command-tables { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
-            .command-tables table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--text-sm); }
-            .command-tables caption { text-align: left; font-weight: 600; padding: 12px 0; }
-            .command-tables th, .command-tables td { text-align: left; vertical-align: top; padding: 7px 10px; overflow-wrap: anywhere; }
-            .command-tables th { background: var(--color-key); border-bottom: 1px solid var(--color-rule); }
-            .command-tables tbody tr:nth-child(even) { background: var(--color-key); }
-            .formatting-note { margin-top: var(--space-lg); font-size: var(--text-sm); }
-            .command-guide {
-                position: fixed; z-index: 11; width: min(720px, calc(100% - 24px));
-                display: flex; flex-direction: column;
-                padding: 16px; overflow: hidden; overscroll-behavior: contain;
-                border: 1px solid var(--color-rule); border-radius: var(--radius-control);
-                background: var(--color-surface); color: var(--color-ink);
-                box-shadow: 0 8px 24px var(--color-shadow);
-                font-size: 0.8125rem; line-height: 1.4;
-            }
-            .guide-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-            .guide-heading h2 { margin: 0; font-size: 1rem; }
-            #close-guide { border: 0; background: transparent; color: inherit; min-width: 32px; min-height: 32px; font-size: 1.5rem; }
-            .command-guide .command-tables { gap: 12px; overflow: auto; min-height: 0; overscroll-behavior: contain; }
-            .command-guide .guide-heading, .command-guide > p, .guide-version { flex-shrink: 0; }
-            .command-guide table { font-size: 0.75rem; line-height: 1.35; }
-            .command-guide th:first-child { width: 58%; }
-            .command-guide th, .command-guide td { padding: 4px 7px; }
-            .guide-note { margin-top: 12px; color: var(--color-muted); }
-            .guide-version { margin-top: 8px; text-align: right; color: var(--color-muted); }
+            .feature-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; margin-top: var(--space-lg); align-items: start; }
+            .feature-grid h3 { margin: 0 0 var(--space-xs); font-size: var(--text-base); }
+            .feature-grid p { margin-bottom: 0; }
             @media (max-width: 800px) {
-                .formatting-intro { grid-template-columns: 1fr; gap: 16px; }
+                .feature-grid { grid-template-columns: 1fr; gap: 16px; }
             }
             @media (max-width: 600px) {
                 main { min-height: auto; padding-block: 32px 48px; }
-                .command-tables { grid-template-columns: 1fr; }
                 .formatting-section { padding-inline: var(--space-lg); }
-                .dictation-bar { gap: 6px; }
-                .waveform { flex-basis: 40px; }
             }
         </style>
         <script src="demo.js" defer></script>
@@ -859,7 +804,7 @@
                         Click above or press the shortcut.
                     </p>
                     <p class="privacy-note">
-                        Sample commands. No microphone needed. Turn punctuation on to see the output.
+                        Simulated text. No microphone needed. Speech and formatting run on your computer.
                     </p>
                 </div>
                 <noscript
@@ -876,86 +821,32 @@
 
         <section class="formatting-section" aria-labelledby="formatting-title">
             <div class="release-note">
-                <h2>Latest release</h2>
-                <p><strong>v0.4.0</strong> · <time datetime="2026-11-13">13th Nov 2026</time><br>
-                Spoken punctuation, decimal points, uppercase dictation,
-                bullet lists, character backspace, and a command guide beside the punctuation button.</p>
+                <h2>Next release</h2>
+                <p><strong>v0.5.0</strong> · In development<br>
+                A notch that grows with your words. A small local language model adds
+                punctuation, capital letters and line breaks as you speak. Your own names
+                and terms can be listed once. The finished text is pasted once, when you stop.</p>
             </div>
-            <h2 id="formatting-title">Format as you speak.</h2>
-            <div class="formatting-intro">
-                <div class="formatting-overview">
-                    <p>Enable <strong>Spoken punctuation</strong> in the dictation overlay to convert
-                    English voice commands into punctuation, symbols, numbers, and text formatting.
-                    Commands are case-insensitive. The option is off by default, and your preference
-                    is saved between sessions.</p>
-                    <h3>Creating bullet lists</h3>
-                    <p>Say <code>start key point</code> to begin a list, <code>next point</code>
-                    for each additional item, and <code>stop key point</code> to return to paragraph text.
-                    The <code>next point</code> command is active only in list mode.
-                    Joined and plural forms, such as <code>start keypoints</code>, are also supported.</p>
-                </div>
-                <aside class="literal-note" aria-labelledby="literal-title">
-                    <h3 id="literal-title">Dictating command words</h3>
-                    <p>Prefix any command with <code>literal</code> to insert its words without executing it.</p>
-                    <p>Say <code>literal comma</code> to insert the word <code>comma</code> rather than
-                    <code>,</code>. Say <code>literal start key point</code> to insert
-                    <code>start key point</code> without starting a list.</p>
-                    <p>To explore the commands, select <strong>Try the demo</strong> and enable its
-                    punctuation button. Hover over <strong>?</strong> for two seconds, or select it,
-                    to open the command reference.</p>
-                </aside>
+            <h2 id="formatting-title">Formatted as you speak.</h2>
+            <div class="feature-grid">
+                <article>
+                    <h3>Punctuation, capitals and lines</h3>
+                    <p>Speak normally. Commas, full stops, capital letters, quotes, paragraphs
+                    and numbered lists appear while you talk. Words such as “comma” and “full stop”
+                    are just words.</p>
+                </article>
+                <article>
+                    <h3>Your own words</h3>
+                    <p>List names and terms in <strong>~/.config/sayline/words.txt</strong>, one per line.
+                    Sayline uses the first 200 entries, up to 64 bytes each. A listed word replaces a
+                    heard one only when the two sound alike and the language model finds that it fits.</p>
+                </article>
+                <article>
+                    <h3>Pasted once</h3>
+                    <p>Nothing is typed while you speak. When you stop, the full text is copied and
+                    pasted once, where your cursor is at that moment.</p>
+                </article>
             </div>
-            <div id="command-tables" class="command-tables">
-                <table>
-                    <caption>Punctuation and symbols</caption>
-                    <thead><tr><th scope="col">Say</th><th scope="col">Output</th></tr></thead>
-                    <tbody>
-                        <tr><td>comma</td><td>,</td></tr>
-                        <tr><td>full stop</td><td>.</td></tr>
-                        <tr><td>question mark</td><td>?</td></tr>
-                        <tr><td>exclamation mark</td><td>!</td></tr>
-                        <tr><td>colon / semicolon</td><td>: / ;</td></tr>
-                        <tr><td>hyphen</td><td>- (joins words)</td></tr>
-                        <tr><td>em dash</td><td>— (spaced)</td></tr>
-                        <tr><td>ellipsis</td><td>…</td></tr>
-                        <tr><td>apostrophe</td><td>&#x27; (joins words)</td></tr>
-                        <tr><td>open quote / close quote</td><td>&quot;</td></tr>
-                        <tr><td>open parenthesis / close parenthesis</td><td>( / )</td></tr>
-                        <tr><td>open bracket / close bracket</td><td>[ / ]</td></tr>
-                        <tr><td>forward slash / backslash</td><td>/ / \</td></tr>
-                        <tr><td>underscore / at sign</td><td>_ / @</td></tr>
-                        <tr><td>hash sign / percent sign</td><td># / %</td></tr>
-                        <tr><td>ampersand</td><td>&amp; (spaced)</td></tr>
-                    </tbody>
-                </table>
-
-                <table>
-                    <caption>Formatting and editing</caption>
-                    <thead><tr><th scope="col">Say</th><th scope="col">Output</th></tr></thead>
-                    <tbody>
-                        <tr><td>space</td><td>One space</td></tr>
-                        <tr><td>backspace</td><td>Delete one character from this dictation</td></tr>
-                        <tr><td>new line / next line</td><td>One line break</td></tr>
-                        <tr><td>new paragraph / next paragraph</td><td>Blank line</td></tr>
-                        <tr><td>zero … nine</td><td>0 … 9</td></tr>
-                        <tr><td>point + single digit or digit word</td><td>Decimal: zero point two → 0.2</td></tr>
-                        <tr><td>caps lock on</td><td>UPPERCASE dictated text</td></tr>
-                        <tr><td>caps lock off / caps lock of</td><td>Return to normal casing</td></tr>
-                        <tr><td>start key point</td><td>Start a - item</td></tr>
-                        <tr><td>next point</td><td>Next - item, only while list mode is on</td></tr>
-                        <tr><td>stop key point</td><td>End list; start a plain new line</td></tr>
-                        <tr><td>literal + command</td><td>Keep the command words: literal comma → comma</td></tr>
-                    </tbody>
-                </table>
-            </div>
-            <p class="formatting-note">Sentence-ending commands, line and paragraph breaks, and list transitions
-            capitalize the first letter of the next word while preserving its remaining casing.
-            Quotes follow sentence context: <code>say open quote hello close quote</code> produces
-            <code>say &quot;hello&quot;</code>; after <code>full stop</code>, the quoted word begins with a capital.</p>
-            <p class="formatting-note">Uppercase and list modes apply to the current dictation session
-            and reset when the session ends. Uppercase mode affects dictated text only;
-            the keyboard’s Caps Lock setting is unchanged. Backspace removes one character
-            from the current dictation.</p>
         </section>
 
         <footer class="page-footer">
@@ -970,74 +861,22 @@
             aria-describedby="demo-hint"
             hidden
         >
-            <div
-                id="drag-handle"
-                class="dictation-bar"
-                role="group"
-                tabindex="0"
-                aria-label="Move dictation overlay"
-                aria-describedby="move-help"
-                aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Escape"
-            >
-                <div class="waveform" aria-hidden="true">
-                    <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
-                    ><i></i><i></i><i></i>
+            <div id="notch" class="notch" data-view="notch">
+                <div class="notch-top">
+                    <div class="waveform" aria-hidden="true">
+                        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i
+                        ><i></i><i></i><i></i>
+                    </div>
+                    <span id="status" class="status">Listening…</span>
+                    <button id="replay" type="button">
+                        Replay <span aria-hidden="true">↻</span>
+                    </button>
                 </div>
-                <span class="bar-divider" aria-hidden="true"></span>
-                <div id="transcript" class="transcript" aria-hidden="true">
-                    Ready when you are…
+                <div id="panel" class="notch-panel">
+                    <p id="transcript" class="transcript" aria-hidden="true"><span id="formatted"></span><span id="pending" class="pending"></span></p>
                 </div>
-                <button
-                    id="punctuation"
-                    class="punctuation"
-                    type="button"
-                    aria-label="Spoken punctuation"
-                    aria-pressed="false"
-                    title="Toggle spoken punctuation in the sample"
-                >
-                    <svg
-                        xmlns="http://www.w3.org/2000/svg"
-                        viewBox="0 0 24 24"
-                        width="20"
-                        height="20"
-                        aria-hidden="true"
-                    >
-                        <g
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="1.8"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                        >
-                            <path
-                                d="M3 5h11M3 11h9M3 17h9M19 13v3c0 2-1 3-2.5 3"
-                            />
-                        </g>
-                        <circle cx="19" cy="6" r="1.5" fill="currentColor" />
-                    </svg>
-                </button>
-                <button id="command-help" class="punctuation" type="button"
-                    aria-label="Spoken command guide" aria-controls="command-guide"
-                    aria-expanded="false">?</button>
-            </div>
-            <div class="demo-caption">
-                <span id="move-help">Drag anywhere · Arrow keys to move</span>
-                <button id="replay" type="button">
-                    Replay <span aria-hidden="true">↻</span>
-                </button>
             </div>
         </section>
-        <aside id="command-guide" class="command-guide" aria-labelledby="guide-title" hidden>
-            <div class="guide-heading">
-                <h2 id="guide-title">Spoken commands</h2>
-                <button id="close-guide" type="button" aria-label="Close command guide">×</button>
-            </div>
-            <p>Punctuation must be on. Say “literal” before a command to keep its words.</p>
-            <div id="guide-tables" class="command-tables"></div>
-            <p class="guide-note">Only “start key point” enables lists; “stop key point” ends them.
-            Sentence and line starts are capitalized. Caps and lists reset each session.</p>
-            <div class="guide-version">v0.4.0</div>
-        </aside>
         <p
             id="announcement"
             class="sr-only"

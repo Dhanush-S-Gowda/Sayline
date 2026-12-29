@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the punctuator decides</title>
+<meta name="claude:search" content="A video-style animated lesson on a live dictation formatter: a partial speech transcript is cleaned, tokenized and fed to a small language model; the lesson shows logits and softmax, the causal mask, a quick check at each gap, a beam search over punctuation marks, scoring candidates with the next four words, and the key-value cache. Chapters, subtitles, play, pause and step controls; black and white with a mint accent.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b0b0b);--ink:light-dark(#0b0b0b,#f2f2f2);--soft:light-dark(#6a6a6a,#9b9b9b);--line:light-dark(#e2e2e2,#2b2b2b);--chip:light-dark(#f2f2f2,#1b1b1b);--mint:#b8f5d0;--green:#2fbf71;--red:light-dark(#d4380d,#ff7a52)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+.mono,.tk,.math,.lg{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{padding:16px max(4vw,16px) 6px;max-width:1180px;margin:0 auto}
+h1{font:700 clamp(24px,3.4vw,34px)/1.1 "Space Grotesk",Inter,sans-serif;margin:0}
+.wrap{max-width:1180px;margin:0 auto;padding:0 max(4vw,16px) 28px}
+/* player */
+.player{border:2px solid var(--ink);border-radius:16px;overflow:hidden;background:var(--bg)}
+.screen{position:relative;min-height:470px;padding:22px clamp(14px,3vw,30px) 18px}
+.scene-title{font:700 clamp(20px,2.6vw,28px)/1.15 "Space Grotesk",Inter,sans-serif;margin:0 0 14px}
+.sub{background:#0b0b0b;color:#fff;padding:14px clamp(14px,3vw,30px);min-height:76px;font-size:17px;line-height:1.45}
+:root[data-theme=dark] .sub{background:#1a1a1a}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .sub{background:#1a1a1a}}
+.sub b{color:var(--mint)}
+.bar-ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;border-top:1px solid var(--line)}
+button,select{font:600 15px Inter,system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:999px;border:1px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer}
+button.main{background:var(--ink);color:var(--bg);min-width:96px}
+button:focus-visible,select:focus-visible,.chap:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+.prog{display:flex;gap:3px;flex:1 1 240px;height:8px}
+.prog span{flex:1;background:var(--line);border-radius:4px;overflow:hidden}
+.prog span i{display:block;height:100%;width:0;background:var(--green);transition:width .3s}
+.chaps{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 0}
+.chap{font:500 14px Inter,sans-serif;min-height:40px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.chap.cur{background:var(--mint);color:#0b0b0b;border-color:var(--green)}
+/* stage pieces */
+.h{opacity:0;transform:translateY(8px);transition:opacity .45s,transform .45s}
+.h.on{opacity:1;transform:none}
+.instant *, .instant{transition:none!important;animation:none!important}
+.row{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.tk{display:inline-flex;flex-direction:column;align-items:center;background:var(--chip);border:1px solid var(--line);border-radius:6px;padding:2px 7px;font-size:14px;white-space:pre;line-height:1.3;transition:all .35s}
+.tk i{font-style:normal;font-size:10.5px;color:var(--soft);font-family:Inter,sans-serif}
+.tk.p{background:var(--mint);color:#0b0b0b;border-color:#7fdcaa}
+.tk.f{background:light-dark(#eef4ff,#14203a);border-color:light-dark(#b9cdf5,#2c4372)}
+.tk.unst{border:2px dashed var(--soft);color:var(--soft);background:transparent}
+.tk.stable{border:2px solid var(--green)}
+.tk.red{color:var(--red);border-color:var(--red)}
+.tk.gone{opacity:.15;text-decoration:line-through}
+.tk.cache{background:var(--line);color:var(--soft)}
+.tk.new{background:var(--green);color:#0b0b0b;border-color:var(--green)}
+.tk .pr{font-size:11px;color:var(--ink);font-family:Inter,sans-serif;font-weight:600;opacity:0;transition:opacity .3s}
+.tk .pr.on{opacity:1}
+.lbl{font:600 13px Inter,sans-serif;color:var(--soft);margin:12px 0 6px}
+.box{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:12px}
+.big{font:500 clamp(19px,2.3vw,24px)/1.5 "Space Grotesk",Inter,sans-serif}
+.msgs{display:grid;gap:4px;font-size:15px}
+.msgs div{display:grid;grid-template-columns:4.2em minmax(0,1fr);gap:8px}
+.msgs em{font-style:normal;color:var(--soft);font-variant-numeric:tabular-nums}
+.flash{animation:flash 1s}
+@keyframes flash{0%,60%{background:var(--mint)}100%{background:transparent}}
+.math{background:var(--chip);border:1px solid var(--line);border-radius:10px;padding:10px 14px;font-size:14.5px;overflow-x:auto;white-space:pre-wrap}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;align-items:start}
+.model{border:3px solid var(--ink);border-radius:14px;background:#0b0b0b;color:#fff;padding:18px 14px;text-align:center;font:700 18px "Space Grotesk",Inter,sans-serif;transition:box-shadow .3s}
+:root[data-theme=dark] .model{background:#f2f2f2;color:#0b0b0b}
+.model small{display:block;font:500 13px Inter,sans-serif;opacity:.75;margin-top:4px}
+.model.busy{box-shadow:0 0 0 6px var(--mint)}
+.flow{display:grid;grid-template-columns:minmax(0,1.1fr) auto minmax(0,1fr) auto minmax(0,1.2fr);gap:10px;align-items:center}
+.arrow{font:700 24px Inter,sans-serif;color:var(--soft);text-align:center}
+@media(max-width:760px){.flow{grid-template-columns:minmax(0,1fr)}.arrow{transform:rotate(90deg)}}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+td,th{padding:4px 8px;border-bottom:1px solid var(--line);text-align:left}
+th{font-weight:600;color:var(--soft);font-size:13px}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.hi td{background:color-mix(in srgb,var(--mint) 50%,transparent)}
+:root[data-theme=dark] tr.hi td{background:color-mix(in srgb,var(--mint) 20%,transparent)}
+tr.dim td{color:var(--soft)}
+.bars{display:grid;gap:6px}
+.br{display:grid;grid-template-columns:7.5em minmax(0,1fr) 3.6em;gap:8px;align-items:center;font-size:14px}
+.br .lg{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.br .t{height:15px;background:var(--chip);border-radius:4px;overflow:hidden}
+.br .t i{display:block;height:100%;width:0;background:var(--soft);transition:width .7s ease-out}
+.br.w .t i{background:var(--green)}
+.br.w{font-weight:700}
+.br .v{text-align:right;font-variant-numeric:tabular-nums}
+.pill{display:inline-block;border-radius:999px;padding:2px 12px;font-weight:600;font-size:14px}
+.pill.ok{background:var(--mint);color:#0b0b0b}
+.pill.no{background:var(--ink);color:var(--bg)}
+.mask{display:grid;gap:2px;font-size:12px}
+.mask .c{width:100%;aspect-ratio:1;border-radius:3px;background:var(--chip);transition:background .3s}
+.mask .c.s{background:var(--green)}
+.mask .c.x{background:repeating-linear-gradient(45deg,var(--line) 0 3px,transparent 3px 6px)}
+.mask .c.hl{outline:2px solid var(--ink)}
+.mask .lab{font-family:"JetBrains Mono",ui-monospace,monospace;white-space:pre;overflow:hidden;text-overflow:clip;display:flex;align-items:center;justify-content:flex-end;padding-right:4px}
+.mask .top{writing-mode:vertical-rl;transform:rotate(180deg);justify-content:flex-start;padding:0 0 4px}
+.tree{display:grid;gap:4px;font-size:14px}
+.tree div{display:flex;gap:8px;align-items:center}
+.tree .cut{opacity:.35;text-decoration:line-through}
+.qa{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px}
+.qa div{border:1px solid var(--line);border-radius:12px;padding:10px 12px;font-size:15px}
+.qa b{display:block;font-family:"Space Grotesk",Inter,sans-serif;font-size:16px;margin-bottom:2px}
+.note{font-size:13.5px;color:var(--soft);margin-top:10px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<header><h1>How the live punctuator decides: a step-by-step video</h1></header>
+<div class="wrap">
+  <div class="player">
+    <div class="screen" id="screen"></div>
+    <div class="sub" id="sub" aria-live="polite"></div>
+    <div class="bar-ctl">
+      <button id="play" class="main">Play</button>
+      <button id="back" aria-label="Previous step">Back</button>
+      <button id="next" aria-label="Next step">Next</button>
+      <div class="prog" id="prog" aria-hidden="true"></div>
+      <select id="speed" aria-label="Speed"><option value="0.6">0.6×</option><option value="1" selected>1×</option><option value="1.6">1.6×</option></select>
+    </div>
+  </div>
+  <div class="chaps" id="chaps"></div>
+  <p class="note">The example sentence is real; the probabilities are rounded, illustrative values from SmolLM2-135M. Times were measured on an Intel i5-1235U laptop.</p>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+const v = s => esc(s).replace(/^ /,"·").replace(/\n/g,"⏎");
+const tk = (t, cls = "", sub = "") => `<span class="tk ${cls}">${v(t)}${sub !== "" ? `<i>${sub}</i>` : ""}</span>`;
+const on = (r, sel) => r.querySelectorAll(sel).forEach(e => e.classList.add("on"));
+const bars = (rows, win) => `<div class="bars">${rows.map((r, i) => `<div class="br${i === win ? " w" : ""}"><span class="lg">${v(r[0])}</span><span class="t"><i data-w="${r[1]}"></i></span><span class="v">${r[2] || (r[1] < 1 ? r[1] + "%" : Math.round(r[1]) + "%")}</span></div>`).join("")}</div>`;
+const grow = r => r.querySelectorAll(".br .t i").forEach(i => i.style.width = Math.max(0.8, +i.dataset.w) + "%");
+const HIST = [["<|endoftext|>",0],["Hi",12592],[" team",1823],[",",28],[" thanks",3536],[" for",327],[" joining",8034],[" the",260],[" call",1112],[".",30],[" Sarah",10928],[" asked",4588]];
+const histRow = (cls = "") => HIST.map(([t, id]) => tk(t, cls, id)).join("");
+
+const S = [];
+// ---------------------------------------------------------------- 1
+S.push({t: "Nemotron sends partial transcripts", build: r => {
+  r.innerHTML = `<h2 class="scene-title">Nemotron sends partial transcripts</h2>
+  <div class="box h" id="done"><div class="lbl">Already written on screen (formatted earlier)</div><div class="big">Hi team, thanks for joining the call. Sarah asked</div></div>
+  <div class="cols">
+    <div class="box h" id="msgbox"><div class="lbl">Messages from Nemotron (its own text)</div><div class="msgs" id="msgs"></div></div>
+    <div class="box h" id="wbox"><div class="lbl">Words the formatter takes from it</div><div class="row" id="words"></div>
+      <div class="note"><span class="tk stable">word</span> stable: will not change &nbsp; <span class="tk unst">word</span> newest: may still change</div></div>
+  </div>`;
+}, beats: [
+  [2600, r => on(r, "#done"), "Earlier speech is already formatted. <b>All of that text is the model's history</b>, not just the last word."],
+  [2600, r => { on(r, "#msgbox"); on(r, "#wbox"); msg(r, "6.2 s", "Sarah asked. Can"); words(r, ["can"], 0); }, "Nemotron keeps sending its latest guess of what you are saying. The <b>newest word may still change</b>, so it waits."],
+  [2600, r => { msg(r, "6.6 s", "Sarah asked. Can we make"); words(r, ["can","we","make"], 2); }, "Each message replaces the previous one. Here: 'can we make'. 'can' and 'we' are stable; 'make' waits."],
+  [2800, r => { msg(r, "7.0 s", "Sarah asked. Can we make the phone"); words(r, ["can","we","make","the","phone"], 4); }, "Only stable words are used. If you pause for <b>1.2 seconds</b> (or press Stop), the newest word is used too."],
+  [3000, r => { msg(r, "7.3 s", "Sarah asked. Can we make the phone number", true); words(r, ["can","we","make","the","phone","number"], 5); }, "If Nemotron changes a word that was already formatted, the text is <b>rolled back</b> to that word and redone. (Not the case here.)"],
+]});
+function msg(r, t, s, last) { const d = document.createElement("div"); d.innerHTML = `<em>${t}</em><span>${esc(s)}</span>`; r.querySelector("#msgs").appendChild(d); d.classList.add("flash"); }
+function words(r, ws, unstableFrom) { r.querySelector("#words").innerHTML = ws.map((w, i) => tk(w, i >= unstableFrom ? "unst" : "stable")).join(""); }
+
+// ---------------------------------------------------------------- 2
+S.push({t: "Clean up and tokenize", build: r => {
+  r.innerHTML = `<h2 class="scene-title">Clean up, then cut the text into tokens</h2>
+  <div class="box"><div class="lbl">Nemotron's text for this part</div><div class="row" id="raw">${["Sarah"," asked","."," Can"," we"," make"," the"," phone"].map(t => tk(t)).join("")}</div></div>
+  <div class="box h" id="clean"><div class="lbl">After clean-up: the words to place</div><div class="row">${["can","we","make","the","phone"].map(w => tk(w, "f")).join("")}</div>
+    <div class="note">'Sarah asked' was already placed. The next decision is the gap between <b>asked</b> and <b>can</b>.</div></div>
+  <div class="box h" id="tok"><div class="lbl">The history, as tokens with their id numbers (input to the model)</div><div class="row">${histRow()}</div>
+    <div class="note">12 tokens. A space belongs to the start of the next token (·thanks). Punctuation marks are tokens too. The first token, &lt;|endoftext|&gt;, just means "a text starts here". No instructions, no prompt.</div></div>`;
+}, beats: [
+  [2400, r => {}, "This is the part of Nemotron's text still to be formatted. It contains Nemotron's own punctuation and capitals."],
+  [2600, r => { const k = r.querySelectorAll("#raw .tk"); k[2].classList.add("red","gone"); }, "Step 1: <b>throw away Nemotron's punctuation</b>. The language model decides all of it again."],
+  [2800, r => { const k = r.querySelectorAll("#raw .tk"); k[3].classList.add("red"); k[3].innerHTML = "·can"; }, "Step 2: <b>lower the capitals Nemotron put at the start of its own sentences</b> ('Can' → 'can'). Capitals inside a sentence, like names or 'I', are kept."],
+  [2600, r => on(r, "#clean"), "What is left: plain words. The model will choose every comma, quote, capital and line break."],
+  [3600, r => on(r, "#tok"), "Step 3: <b>tokenize the history</b>. Everything formatted since you pressed Start goes in, up to 8,192 tokens (about 6,000 words)."],
+]});
+
+// ---------------------------------------------------------------- 3
+const LOG = [[",", 5.10, 31.0], [" if", 3.90, 9.3], [" me", 3.80, 8.4], [":", 3.20, 4.6], [".", 2.70, 2.8], [" can", 0.75, 0.4]];
+S.push({t: "The model: logits and softmax", build: r => {
+  r.innerHTML = `<h2 class="scene-title">The model is a next-token machine</h2>
+  <div class="flow">
+    <div class="box"><div class="lbl">Input: the history</div><div class="row">${histRow()}</div></div>
+    <div class="arrow">→</div>
+    <div class="model" id="m">SmolLM2-135M<small>30 layers of attention, 135 million weights</small><small>runs once over all 12 tokens</small></div>
+    <div class="arrow">→</div>
+    <div class="box h" id="lg"><div class="lbl">Output: 49,152 logits z (scores) for the next token</div>
+      <table><tr><th>token</th><th class="n">logit z</th><th class="n">e<sup>z</sup></th></tr>
+      ${LOG.map(l => `<tr><td class="mono">${v(l[0])}</td><td class="n">${l[1].toFixed(2)}</td><td class="n">${Math.exp(l[1]).toFixed(1)}</td></tr>`).join("")}
+      <tr class="dim"><td>49,146 other tokens</td><td class="n">…</td><td class="n">229.4</td></tr>
+      <tr><td><b>sum of e<sup>z</sup></b></td><td></td><td class="n"><b>529.0</b></td></tr></table></div>
+  </div>
+  <div class="cols" style="margin-top:12px">
+    <div class="math h" id="sm">softmax:  P(token i) = e^(z_i / T) ÷ Σ e^(z_j / T)
+temperature T = 1 (no change)
+P(",")    = 164.0 ÷ 529.0 = 31.0%
+P("·can") =   2.1 ÷ 529.0 =  0.4%</div>
+    <div class="box h" id="pb"><div class="lbl">Probabilities of the next token after "…Sarah asked"</div>${bars(LOG.map(l => [l[0], l[2]]), -1)}</div>
+  </div>`;
+}, beats: [
+  [2800, r => r.querySelector("#m").classList.add("busy"), "The 12 history tokens go through the model <b>in one pass</b>. Inside, each token attends to the tokens before it."],
+  [3200, r => { r.querySelector("#m").classList.remove("busy"); on(r, "#lg"); }, "Out comes one <b>logit</b> (a raw score) for each of the 49,152 tokens in the vocabulary: what could come next."],
+  [3400, r => on(r, "#sm"), "Softmax turns logits into probabilities that add up to 100%. We use <b>temperature 1</b>: the plain softmax, nothing changed."],
+  [3400, r => { on(r, "#pb"); grow(r); }, "<b>No sampling: no top-k, no top-p, nothing random.</b> The model never writes text here. We only read numbers from this list."],
+  [3600, r => { const b = r.querySelectorAll("#pb .br"); b[0].classList.add("w"); b[5].classList.add("w"); b[1].style.opacity = b[2].style.opacity = ".3"; }, "And we only read two kinds of entries: the <b>actual next word</b> (·can) and the <b>punctuation tokens</b>. Other words (·if, ·me) are ignored: Nemotron already fixed the words."],
+]});
+
+// ---------------------------------------------------------------- 4
+const MT = ["…asked", ",", " \"", "Can", " we", " make", " the"];
+S.push({t: "The causal mask is not changed", build: r => {
+  const n = MT.length;
+  let g = `<div class="mask" style="grid-template-columns:5.5em repeat(${n},minmax(0,34px))"><span></span>${MT.map(t => `<span class="lab top">${v(t)}</span>`).join("")}`;
+  MT.forEach((t, i) => { g += `<span class="lab">${v(t)}</span>` + MT.map((_, j) => `<span class="c" data-i="${i}" data-j="${j}"></span>`).join(""); });
+  g += "</div>";
+  r.innerHTML = `<h2 class="scene-title">Can the model see the future words? Not in front of the gap</h2>
+  <div class="cols"><div class="box"><div class="lbl">Which tokens each position may look at (row looks at column)</div>${g}
+    <div class="note"><span class="tk new">  </span> allowed &nbsp; striped: hidden (future)</div></div>
+    <div><div class="box h" id="k1"><div class="lbl">What we do NOT do</div>We do not edit the mask, and we do not put the future words in a prompt before the gap. The model runs exactly as it was trained: left to right.</div>
+    <div class="box h" id="k2"><div class="lbl">What we do instead</div>Write a candidate (", \"") into the gap, put the future words <b>after</b> it, and ask: how likely is this whole continuation? The future words are scored, not shown in advance.</div></div></div>`;
+}, beats: [
+  [3200, r => r.querySelectorAll(".mask .c").forEach(c => c.classList.add(+c.dataset.j <= +c.dataset.i ? "s" : "x")), "This is the <b>causal mask</b>. Each position sees itself and everything before it. Everything to the right is hidden."],
+  [3400, r => r.querySelectorAll('.mask .c[data-i="1"]').forEach(c => c.classList.add("hl")), "The position of ',' cannot see 'Can we make the'. So <b>the comma's own probability knows nothing about the future words</b>."],
+  [3400, r => on(r, "#k1"), "<b>We keep this mask as it is.</b> No trick inside the model, no prompt with the future words."],
+  [3800, r => { on(r, "#k2"); r.querySelectorAll(".mask .c.hl").forEach(c => c.classList.remove("hl")); r.querySelectorAll('.mask .c[data-i="3"]').forEach(c => c.classList.add("hl")); }, "But 'Can' <b>does</b> see the comma and quote before it. If the future words fit well after a candidate, that candidate scores higher. That is how the future 'votes'."],
+]});
+
+// ---------------------------------------------------------------- 5
+S.push({t: "Stage 1: the quick check", build: r => {
+  r.innerHTML = `<h2 class="scene-title">Stage 1: a quick check at the gap</h2>
+  <div class="box"><div class="lbl">Input for this check: the history + the stable words, just as heard</div>
+   <div class="row">${HIST.slice(1).map(([t]) => tk(t, "cache")).join("")}${[" can"," we"," make"].map(t => tk(t, "f")).join("")}</div>
+   <div class="note">One pass. 0 future words are used to judge a gap: only the next word itself.</div></div>
+  <div class="cols">
+    <div class="box h" id="a"><div class="lbl">Gap asked ▢ can</div>
+      ${bars([["·can (space)", 0.4], ["best mark: ','", 31.0]], 1)}
+      <div class="math" style="margin-top:8px">margin = ln P(·can) − ln P(best mark)
+       = ln 0.004 − ln 0.31
+       = −5.52 − (−1.17) = −4.35</div>
+      <p class="h" id="av"><span class="pill no">−4.35 &lt; 0.5 → unsure → Stage 2</span></p></div>
+    <div class="box h" id="b"><div class="lbl">Later, gap Can ▢ we (after Stage 2 has written ', "Can')</div>
+      ${bars([["·we (space)", 41], ["best mark", 0.8]], 0)}
+      <div class="math" style="margin-top:8px">margin = ln 0.41 − ln 0.008 = −0.89 − (−4.83) = +3.94</div>
+      <p class="h" id="bv"><span class="pill ok">+3.94 ≥ 0.5 → write a space, done</span></p></div>
+  </div>`;
+}, beats: [
+  [3000, r => {}, "Stage 1 runs on every gap. One model pass over the history plus the words just heard (blue)."],
+  [3400, r => { on(r, "#a"); grow(r); }, "At the gap, compare two numbers: the probability of the <b>plain next word</b> (·can) and of the <b>single best punctuation token</b> among about 1,100 (here ',')."],
+  [3800, r => on(r, "#av"), "Rule: if the plain word wins by at least <b>0.5</b> (in log units, about 1.65×), write a space. Here it loses badly, so the gap goes to <b>Stage 2</b>."],
+  [4200, r => {}, "Even though ',' is the top mark, <b>Stage 1 never writes it</b>. The gap may need several marks (, \") and the next word may need a capital. Stage 1 only ever writes a plain space."],
+  [3600, r => { on(r, "#b"); grow(r); on(r, "#bv"); }, "Most gaps look like this one: the plain word clearly wins, so it is done in this one pass. About half of all gaps never reach Stage 2."],
+]});
+
+// ---------------------------------------------------------------- 6
+S.push({t: "Stage 2: list candidate marks", build: r => {
+  r.innerHTML = `<h2 class="scene-title">Stage 2, part 1: beam search over punctuation only</h2>
+  <div class="cols">
+    <div class="box h" id="l1"><div class="lbl">Level 1: every punctuation token after "asked" (≈1,170), keep the best 16</div>
+      <div class="tree">${[[",", -1.17], [":", -3.00], [".", -3.51], [" \"", -4.20], [";", -5.30], [" -", -5.60]].map(x => `<div>${tk(x[0], "p")}<span class="mono">ln P = ${x[1].toFixed(2)}</span></div>`).join("")}<div class="note">…10 more kept, about 1,150 dropped</div></div></div>
+    <div class="box h" id="l2"><div class="lbl">Level 2: add one more token to each of the 16, keep the best 16</div>
+      <div class="tree">${[[[",", " \""], -1.17, -1.90], [[",", " “"], -1.17, -2.80], [[":", " “"], -3.00, -1.40], [[".", "\""], -3.51, -4.50]].map(x => `<div>${x[0].map(t => tk(t, "p")).join("")}<span class="mono">${x[1].toFixed(2)} + ${x[2].toFixed(2)} = ${(x[1] + x[2]).toFixed(2)}</span></div>`).join("")}</div>
+      <div class="note">Gaps stop at 2 tokens. A gap more than 8 below the best is dropped early: adding tokens can only lower a probability.</div></div>
+  </div>
+  <div class="box h" id="cheap"><div class="lbl">Cheap first score: gap + only the first token of the next word (both cases, with or without space)</div>
+    <table><tr><th>candidate</th><th class="n">gap</th><th class="n">+ first word token</th><th class="n">≈ score</th></tr>
+    ${[[", \"Can", -3.07, -1.25], [", can", -1.17, -3.50], [". Can", -3.51, -1.60], [" can (no mark)", 0, -5.52], [", Can", -1.17, -5.90]].map((x, i) => `<tr class="${i < 4 ? "" : "dim"}"><td class="mono">${v(x[0])}</td><td class="n">${x[1].toFixed(2)}</td><td class="n">${x[2].toFixed(2)}</td><td class="n">${(x[1] + x[2]).toFixed(2)}</td></tr>`).join("")}</table>
+    <div class="note">The best 8 of these go on to the exact score. Only punctuation is searched: the words are never generated.</div></div>`;
+}, beats: [
+  [3400, r => on(r, "#l1"), "Stage 2 first lists candidate gaps. Level 1: score every punctuation token after 'asked', keep the best <b>16</b>. This is <b>beam search</b> with width 16, over marks only."],
+  [3800, r => on(r, "#l2"), "Level 2: try one more token after each kept gap, add the log-probabilities, keep the best 16 again. Gaps stop at <b>2 tokens</b> (like ', \"')."],
+  [4000, r => on(r, "#cheap"), "Each gap gets a quick score with the <b>first token of the next word</b> ('Can' or 'can'). The best <b>8</b> move on. The model never picks freely: it only scores options we list."],
+]});
+
+// ---------------------------------------------------------------- 7
+const CAND = [
+  {g: [",", " \""], w: ["Can", " we", " make", " the"], lp: [-1.17, -1.90, -1.25, -0.40, -1.10, -0.95]},
+  {g: [","], w: [" can", " we", " make", " the"], lp: [-1.17, -3.50, -0.60, -1.20, -0.95]},
+  {g: ["."], w: [" Can", " we", " make", " the"], lp: [-3.51, -1.60, -0.50, -1.30, -1.00]},
+  {g: [], w: [" can", " we", " make", " the"], lp: [-5.52, -0.90, -1.40, -1.00]},
+];
+CAND.forEach(c => c.tot = c.lp.reduce((a, b) => a + b, 0));
+const Z = CAND.reduce((a, c) => a + Math.exp(c.tot), 0);
+S.push({t: "Stage 2: score with the next 4 words", build: r => {
+  r.innerHTML = `<h2 class="scene-title">Stage 2, part 2: score each candidate together with the next 4 words</h2>
+  <div class="lbl">Each row = history (shared) + candidate gap + the next 4 words: "can we make the". All rows run in one batched pass.</div>
+  <div class="box" id="rows">${CAND.map((c, k) => `<div class="row" style="margin:6px 0">${tk("…Sarah asked", "cache")}${c.g.map((t, i) => tk(t, "p", "")).join("")}${c.w.map(t => tk(t, "f", "")).join("")}<span class="mono h tot" style="margin-left:8px">total ${c.tot.toFixed(2)}</span></div>`).join("")}</div>
+  <div class="cols">
+    <div class="math h" id="prod">Row 1, chain rule (multiply, or add logs):
+P = P(",") × P("·\\"" | ",") × P("Can" | ", \\"") × P("·we") × P("·make") × P("·the")
+  = 0.31 × 0.15 × 0.29 × 0.67 × 0.33 × 0.39 = 0.00115
+ln P = −1.17 − 1.90 − 1.25 − 0.40 − 1.10 − 0.95 = −6.77</div>
+    <div class="box h" id="share"><div class="lbl">Share = e^total ÷ sum over the candidates</div>${bars(CAND.map(c => [c.g.join("") + c.w[0], 100 * Math.exp(c.tot) / Z]), 0)}</div>
+  </div>`;
+  // put probabilities under each token
+  r.querySelectorAll("#rows .row").forEach((row, k) => {
+    const ts = [...row.querySelectorAll(".tk")].slice(1);
+    ts.forEach((t, i) => { const s = document.createElement("span"); s.className = "pr"; s.textContent = Math.round(Math.exp(CAND[k].lp[i]) * 100) + "%"; t.appendChild(s); });
+  });
+}, beats: [
+  [3600, r => {}, "Now the exact score. Each candidate becomes a row: the history, then the gap (green), then the <b>next 4 words</b> as heard (blue). We write these tokens in ourselves."],
+  [4200, r => r.querySelectorAll("#rows .row").forEach(row => row.querySelectorAll(".pr").forEach((p, i) => setTimeout(() => p.classList.add("on"), i * 220))), "One pass gives, at every position, the probability of the token that <b>actually comes next in that row</b>. The future words are not predicted freely; their probability is <b>read</b>."],
+  [4200, r => { on(r, "#prod"); }, "Multiply along the row (chain rule), or add the logs, which is the same thing. That is the probability of the whole row."],
+  [3400, r => { on(r, ".tot"); }, "'Can' after ', \"' is likely (29%); 'can' with no mark is not. <b>That is how the future words change the decision</b>, with the normal causal mask."],
+  [4000, r => { on(r, "#share"); grow(r); r.querySelector("#rows .row").style.background = "color-mix(in srgb,var(--mint) 35%,transparent)"; }, "Pick the <b>highest score</b>: no sampling, no temperature change. Only the gap and the first word are written: <b>, \"Can</b>. The other 3 words go back to Stage 1."],
+]});
+
+// ---------------------------------------------------------------- 8
+S.push({t: "KV cache: why it is fast", build: r => {
+  r.innerHTML = `<h2 class="scene-title">KV cache: the history is computed once, then reused</h2>
+  <div class="box"><div class="lbl">Stored for every history token: its keys and values in all 30 layers (45 KB per token)</div><div class="row" id="hist">${histRow("cache")}</div></div>
+  <div class="box h" id="rws"><div class="lbl">The 8 candidate rows all read the same stored history; only their own tokens are computed</div>
+   ${CAND.map(c => `<div class="row" style="margin:5px 0">${tk("shared history", "cache")}${c.g.concat(c.w).map(t => tk(t, "new")).join("")}</div>`).join("")}<div class="note">…4 more rows</div></div>
+  <div class="cols h" id="tm">
+    <div class="box"><div class="lbl">Measured on this laptop (SmolLM2-135M, 6 CPU threads)</div>
+      ${bars([["2,000 tokens, no cache", 100, "4.5 s"], ["1,000 tokens, no cache", 37.5, "1.7 s"], ["+3 tokens, cached", 2.1, "0.10 s"], ["+3 tokens, cached", 1.5, "0.07 s"]], 2)}</div>
+    <div class="box"><div class="lbl">Time for this one gap (about)</div>
+      <table><tr><td>Stage 1 pass (new words only)</td><td class="n">0.05 s</td></tr><tr><td>Beam level 1 + level 2</td><td class="n">0.10 s</td></tr><tr><td>Exact score, 8 rows, one batch</td><td class="n">0.15 s</td></tr><tr class="hi"><td><b>Total</b></td><td class="n"><b>≈0.3 s</b></td></tr></table>
+      <div class="note">You speak about one word every 0.4 s, and most gaps stop after Stage 1.</div></div>
+  </div>`;
+}, beats: [
+  [3600, r => {}, "Attention needs the <b>keys and values</b> of earlier tokens. Because of the causal mask, those never change when text is added. So they are stored: the <b>KV cache</b>."],
+  [3600, r => on(r, "#rws"), "All candidate rows share one copy of the history. Only the green tokens are computed."],
+  [4200, r => { on(r, "#tm"); grow(r); }, "Without the cache, a 2,000-token history would take <b>4.5 s</b> per new word. With it, adding a word takes about <b>0.1 s</b>."],
+]});
+
+// ---------------------------------------------------------------- 9
+S.push({t: "Back to the loop", build: r => {
+  r.innerHTML = `<h2 class="scene-title">The loop continues with the next words</h2>
+  <div class="box"><div class="big" id="txt">Hi team, thanks for joining the call. Sarah asked<span class="tk p" style="font-size:18px">, "</span>Can</div></div>
+  <div class="box"><div class="lbl">Next gaps</div><div class="tree" id="nx"></div></div>`;
+}, beats: [
+  [3000, r => {}, "', \"Can' is written. The words 'we make the' go back to Stage 1, with the new text as history."],
+  [2400, r => addNx(r, "Can ▢ we", "space wins, Stage 1", true), "Stage 1: 'we' clearly wins. Space."],
+  [2200, r => addNx(r, "we ▢ make", "space wins, Stage 1", true), "Space."],
+  [2200, r => addNx(r, "make ▢ the", "space wins, Stage 1", true), "Space."],
+  [3000, r => addNx(r, "the ▢ phone", "waits: 'phone' is the newest word", false), "'phone' could still change, so this gap waits for the next message from Nemotron."],
+  [4200, r => addNx(r, "optional ▢ (end)", "Stage 2 at the end: ?\" wins", true), "When you stop, the last gap is searched with 'end of text' as the next token. Here it chooses <b>?\"</b> because a quote was opened."],
+]});
+function addNx(r, a, b, ok) { const d = document.createElement("div"); d.innerHTML = `<span class="mono">${esc(a)}</span><span class="pill ${ok ? "ok" : "no"}">${esc(b)}</span>`; d.classList.add("flash"); r.querySelector("#nx").appendChild(d); }
+
+// ---------------------------------------------------------------- 10
+S.push({t: "Your questions, answered", build: r => {
+  const Q = [
+    ["Is it only the previous word?", "No. All text formatted since you pressed Start is the history (up to 8,192 tokens)."],
+    ["Are future words given as context or a prompt?", "No prompt. In Stage 2 the next 4 words are placed after each candidate gap and scored. In Stage 1, no future words: only the next word itself."],
+    ["Do you change the causal mask?", "No. The model runs left to right as trained. Future words count because their own probability depends on the gap before them."],
+    ["If Stage 1 finds a comma, is it used directly?", "No. Stage 1 only ever writes a plain space. Anything else goes to Stage 2, which can choose several marks and the capital."],
+    ["Greedy, beam, sampling? Temperature?", "No sampling, no top-k or top-p. Temperature 1 (plain softmax). Beam search (width 16, up to 2 mark tokens) only lists candidates; the winner is the highest exact score."],
+    ["How many words does Stage 2 wait for?", "4: the word after the gap plus 3. After a 1.2 s pause, or Stop, it uses whatever words it has."],
+  ];
+  r.innerHTML = `<h2 class="scene-title">Your questions, answered</h2><div class="qa">${Q.map((q, i) => `<div class="h" data-i="${i}"><b>${esc(q[0])}</b>${esc(q[1])}</div>`).join("")}</div>`;
+}, beats: [0, 1, 2, 3, 4, 5].map(i => [2600, r => r.querySelector(`.qa [data-i="${i}"]`).classList.add("on"), ["The model always sees the whole history.", "Future words are scored after the gap, never shown before it.", "The causal mask is the model's normal one.", "Stage 1 can only say 'plain space' or 'look closer'.", "No randomness anywhere: the same input always gives the same text.", "Four words of look-ahead, or fewer after a pause."][i]])});
+
+// ---------------------------------------------------------------- player
+let si = 0, bi = 0, playing = false, timer = null;
+const scr = $("screen"), sub = $("sub");
+$("prog").innerHTML = S.map(() => "<span><i></i></span>").join("");
+$("chaps").innerHTML = S.map((s, i) => `<button class="chap" data-i="${i}">${esc(s.t)}</button>`).join("");
+function paint() {
+  [...$("prog").children].forEach((p, i) => p.firstChild.style.width = (i < si ? 100 : i > si ? 0 : 100 * bi / S[si].beats.length) + "%");
+  [...$("chaps").children].forEach((c, i) => c.classList.toggle("cur", i === si));
+}
+function seek(s, b) {
+  si = s; bi = 0;
+  scr.classList.add("instant");
+  S[si].build(scr);
+  sub.innerHTML = b === 0 ? "Press Play, or Next to go step by step." : "";
+  while (bi < b) { const [, f, cap] = S[si].beats[bi]; f(scr); sub.innerHTML = cap; bi++; }
+  void scr.offsetWidth;
+  scr.classList.remove("instant");
+  paint();
+}
+function stepOnce() {
+  if (bi >= S[si].beats.length) { if (si + 1 >= S.length) { stop(); return false; } seek(si + 1, 0); }
+  const [d, f, cap] = S[si].beats[bi]; f(scr); sub.innerHTML = cap; bi++; paint();
+  return d;
+}
+function stop() { playing = false; clearTimeout(timer); $("play").textContent = "Play"; }
+function loop() { if (!playing) return; const d = stepOnce(); if (d === false) return; timer = setTimeout(loop, d / +$("speed").value); }
+$("play").addEventListener("click", () => { if (playing) return stop(); if (si === S.length - 1 && bi >= S[si].beats.length) seek(0, 0); playing = true; $("play").textContent = "Pause"; loop(); });
+$("next").addEventListener("click", () => { stop(); stepOnce(); });
+$("back").addEventListener("click", () => { stop(); if (bi > 1) seek(si, bi - 1); else if (si > 0) seek(si - 1, S[si - 1].beats.length); else seek(0, 0); });
+$("chaps").addEventListener("click", e => { const b = e.target.closest(".chap"); if (b) { stop(); seek(+b.dataset.i, 0); } });
+document.addEventListener("keydown", e => { if (e.target.closest("select")) return; if (e.key === "ArrowRight") $("next").click(); if (e.key === "ArrowLeft") $("back").click(); });
+seek(0, 0);
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,159 @@
+<section class="band" id="tokens"><div class="wrap">
+<h2>The model reads tokens and returns a probability for every possible next token</h2>
+<p class="lead">The language model never sees our instructions or the speech recogniser's punctuation. It sees one thing: the text we have already decided, cut into small pieces called tokens. For each position it answers one question: "what token probably comes next?"</p>
+
+<h3>The context, split into tokens</h3>
+<p>The model is SmolLM2-135M, a small base model with 135 million learned numbers (weights). It runs on the laptop CPU. Its vocabulary holds 49,152 tokens. A token is a piece of text: a whole word with its leading space, a word piece, or a punctuation mark. The input always starts with a special start token, <code>&lt;|endoftext|&gt;</code>, followed by all the formatted text since you pressed Start (up to 8,192 tokens, about 6,000 words). Nothing else is added.</p>
+<p>Our running example. Formatted so far: <b>Hi team, thanks for joining the call. Sarah asked</b>. Pending words from the speech recogniser: <b>can we make the phone number optional</b>.</p>
+<div class="toks">
+<span class="tok p">&lt;|endoftext|&gt;<i>0</i></span>
+<span class="tok">Hi<i>9812</i></span>
+<span class="tok">·team<i>1503</i></span>
+<span class="tok p">,<i>28</i></span>
+<span class="tok">·thanks<i>4352</i></span>
+<span class="tok">·for<i>337</i></span>
+<span class="tok">·joining<i>6741</i></span>
+<span class="tok">·the<i>260</i></span>
+<span class="tok">·call<i>1190</i></span>
+<span class="tok p">.<i>30</i></span>
+<span class="tok">·Sarah<i>7208</i></span>
+<span class="tok">·asked<i>2937</i></span>
+</div>
+<p class="note">The token ids here are illustrative (made up but plausible). The real ones come from the model's tokenizer. The dot <b>·</b> marks a space. The space belongs to the start of the next word: the token is " thanks", not "thanks". So a comma is its own token with no space in front, and the next word brings its own space.</p>
+<p>Punctuation and whitespace can be tokens too: <span class="tok p">,</span> <span class="tok p">.</span> <span class="tok p">?</span> <span class="tok p">⏎</span> (one newline) <span class="tok p">⏎⏎</span> (blank line) and even combined pieces like <span class="tok p">, "</span>.</p>
+
+<h3>What comes out</h3>
+<p>At each position the model outputs 49,152 numbers, one probability for each token in the vocabulary. They add up to 1 (100%). It gives this for every position of the input in a single pass. Here is the output at the position after "asked" (illustrative):</p>
+<div class="bars">
+<div class="bar win"><span class="lab">","</span><span class="track"><span class="fill" style="width:31%"></span></span><span class="val">31%</span></div>
+<div class="bar"><span class="lab">"·if"</span><span class="track"><span class="fill" style="width:9%"></span></span><span class="val">9%</span></div>
+<div class="bar"><span class="lab">"·me"</span><span class="track"><span class="fill" style="width:8%"></span></span><span class="val">8%</span></div>
+<div class="bar"><span class="lab">"·them"</span><span class="track"><span class="fill" style="width:6%"></span></span><span class="val">6%</span></div>
+<div class="bar"><span class="lab">":"</span><span class="track"><span class="fill" style="width:5%"></span></span><span class="val">5%</span></div>
+<div class="bar"><span class="lab">"·the"</span><span class="track"><span class="fill" style="width:4%"></span></span><span class="val">4%</span></div>
+<div class="bar"><span class="lab">"."</span><span class="track"><span class="fill" style="width:3%"></span></span><span class="val">3%</span></div>
+<div class="bar"><span class="lab">"·can"</span><span class="track"><span class="fill" style="width:0.4%"></span></span><span class="val">0.4%</span></div>
+</div>
+<div class="scroll"><table>
+<thead><tr><th>Next token</th><th class="num">Probability</th></tr></thead>
+<tbody>
+<tr class="win"><td>","</td><td class="num">31%</td></tr>
+<tr><td>" if"</td><td class="num">9%</td></tr>
+<tr><td>" me"</td><td class="num">8%</td></tr>
+<tr><td>" them"</td><td class="num">6%</td></tr>
+<tr><td>":"</td><td class="num">5%</td></tr>
+<tr><td>" the"</td><td class="num">4%</td></tr>
+<tr><td>"."</td><td class="num">3%</td></tr>
+<tr><td>" can"</td><td class="num">0.4%</td></tr>
+<tr><td>all other 49,000+ tokens together</td><td class="num">33.6%</td></tr>
+<tr><td><b>Total</b></td><td class="num"><b>100%</b></td></tr>
+</tbody></table></div>
+<p>Read it like this: after "Sarah asked", the model thinks a comma is the most likely next token (31%). It finds the plain word " can" unlikely (0.4%), because people usually write a comma or a word like "if" or "me" there.</p>
+<div class="figs">
+<div><b>49,152</b><span>probabilities per position</span></div>
+<div><b>100%</b><span>they always add up to</span></div>
+<div><b>8,192</b><span>max tokens of context</span></div>
+</div>
+
+<h3>Several tokens in a row: multiply the probabilities</h3>
+<p>To score a sequence of tokens we multiply. Each token's probability is conditioned on everything before it. Example: how likely is the two-token sequence <span class="tok p">,</span><span class="tok">·can</span> after "asked"?</p>
+<div class="math">
+<div>P(", can") = P(",") × P("·can" | ",")</div>
+<div>= 0.31 × 0.05 = 0.0155</div>
+</div>
+<p>The 0.05 is the model's own answer at the position after the comma: "given that a comma just came, how likely is " can"?" (illustrative). Notice it differs from the 0.4% we saw without the comma.</p>
+<p>Multiplying many small numbers gives tiny results, so the code uses natural logarithms (ln) and adds them instead. The rule is ln(a × b) = ln a + ln b. The unit is called "nats".</p>
+<div class="math">
+<div>ln P(", can") = ln 0.31 + ln 0.05</div>
+<div>= −1.17 + (−3.00) = −4.17</div>
+<div>check: ln 0.0155 = −4.17 ✓</div>
+</div>
+<div class="cols">
+<div>
+<h3>Probability to ln</h3>
+<div class="scroll"><table>
+<thead><tr><th>Probability</th><th class="num">ln</th></tr></thead>
+<tbody>
+<tr><td>1 (100%)</td><td class="num">0</td></tr>
+<tr><td>0.5</td><td class="num">−0.69</td></tr>
+<tr><td>0.1</td><td class="num">−2.30</td></tr>
+<tr><td>0.01</td><td class="num">−4.61</td></tr>
+<tr><td>0.001</td><td class="num">−6.91</td></tr>
+</tbody></table></div>
+<p>A bigger (less negative) ln means a more likely token.</p>
+</div>
+<div>
+<h3>Difference in nats to "times more likely"</h3>
+<div class="scroll"><table>
+<thead><tr><th>Difference</th><th class="num">Times more likely (e<sup>d</sup>)</th></tr></thead>
+<tbody>
+<tr><td>0.5 nats</td><td class="num">1.65×</td></tr>
+<tr><td>1 nat</td><td class="num">2.7×</td></tr>
+<tr><td>2.3 nats</td><td class="num">10×</td></tr>
+<tr><td>4.6 nats</td><td class="num">100×</td></tr>
+</tbody></table></div>
+<p>Subtracting two ln values is the same as dividing the probabilities.</p>
+</div>
+</div>
+<h3>Shares</h3>
+<p>When we compare a few candidates, a candidate's "share" is its probability divided by the sum over the candidates being compared, so the shares add to 100%. Example: if two candidates have probabilities 0.0155 and 0.0005, the sum is 0.0160, and the shares are 96.9% and 3.1%.</p>
+</div></section>
+
+<section class="band" id="stage1"><div class="wrap">
+<h2>Stage 1 settles easy gaps with one quick pass and sends doubtful gaps to Stage 2</h2>
+<p class="lead">Most gaps between words need nothing but a space. Stage 1 finds those cheaply: one forward pass over the whole text, then a simple comparison at each gap.</p>
+
+<h3>What runs</h3>
+<p>One forward pass over the formatted text plus the raw pending words, joined by single spaces:</p>
+<div class="math"><div>…Sarah asked can we make the phone number optional</div></div>
+<p>Remember that the model gives probabilities for every position in one pass. So from this single pass we get, at every gap, the probability of the plain next word (with its space) and the probability of every punctuation token.</p>
+
+<h3>The rule</h3>
+<div class="math">
+<div>margin = ln P(plain word) − ln P(best punctuation token)</div>
+</div>
+<ul>
+<li>If margin ≥ 0.5 (the plain word is at least 1.65× as likely as the best punctuation token): <span class="yes">accept space</span>. No more work for this gap.</li>
+<li>Otherwise: <span class="no">send to Stage 2</span>. We stop here. Gaps after it wait, because their context depends on what Stage 2 writes.</li>
+</ul>
+
+<h3>First pass, on our example</h3>
+<div class="scroll"><table>
+<thead><tr><th>Gap</th><th class="num">ln P(plain word)</th><th class="num">ln P(best punctuation)</th><th class="num">Margin</th><th>Decision</th></tr></thead>
+<tbody>
+<tr class="win"><td>asked | can</td><td class="num">−5.52 (0.4%)</td><td class="num">−1.17 (31%, ",")</td><td class="num">−4.35</td><td><span class="no">send to Stage 2</span></td></tr>
+<tr><td>can | we … and so on</td><td class="num" colspan="4">not decided yet: these gaps wait</td></tr>
+</tbody></table></div>
+<p>Check the arithmetic: −5.52 − (−1.17) = −4.35. The margin is far below 0.5, and negative: the comma is e<sup>4.35</sup> ≈ 78× more likely than the plain word. So this gap goes to Stage 2, which works out what exactly to write there (here: <code>, "Can</code>).</p>
+<p class="note">Nothing after this gap is decided yet. The probabilities for later gaps in this pass were computed as if "asked can we make…" were written with no comma and no capital. Once Stage 2 changes the text, those numbers are out of date, so we throw them away and run a second pass.</p>
+
+<h3>Second pass, after Stage 2 wrote <code>, "Can</code></h3>
+<p>The text is now <code>…Sarah asked, "Can</code> + <code>we make the phone number optional</code>. We run Stage 1 again from the new text onward. This pass only needs to process the new tokens, because everything before them is cached (see the <a href="#kvcache">KV cache section</a>).</p>
+<div class="scroll"><table>
+<thead><tr><th>Gap</th><th class="num">ln P(plain word)</th><th class="num">ln P(best punctuation)</th><th class="num">Margin</th><th>Decision</th></tr></thead>
+<tbody>
+<tr><td>Can | we</td><td class="num">−0.9 (41%)</td><td class="num">−4.8 (0.8%)</td><td class="num">+3.9</td><td><span class="yes">accept space</span></td></tr>
+<tr><td>we | make</td><td class="num">−1.4 (25%)</td><td class="num">−6.5 (0.15%)</td><td class="num">+5.1</td><td><span class="yes">accept space</span></td></tr>
+<tr><td>make | the</td><td class="num">−0.6 (55%)</td><td class="num">−6.6 (0.14%)</td><td class="num">+6.0</td><td><span class="yes">accept space</span></td></tr>
+<tr><td>the | phone</td><td class="num">−2.1 (12%)</td><td class="num">−6.3 (0.18%)</td><td class="num">+4.2</td><td><span class="yes">accept space</span></td></tr>
+<tr><td>phone | number</td><td class="num">−0.2 (82%)</td><td class="num">−7.5 (0.06%)</td><td class="num">+7.3</td><td><span class="yes">accept space</span></td></tr>
+<tr><td>number | optional</td><td class="num">−2.8 (6%)</td><td class="num">−8.4 (0.02%)</td><td class="num">+5.6</td><td><span class="yes">accept space</span></td></tr>
+</tbody></table></div>
+<p>All six margins are far above 0.5, so all six gaps are accepted as plain spaces. Example: for "Can | we", −0.9 − (−4.8) = +3.9, which is e<sup>3.9</sup> ≈ 49× more likely. The result so far: <b>Hi team, thanks for joining the call. Sarah asked, "Can we make the phone number optional</b>. The closing question mark and quote come later, when the sentence ends (the later sections explain how).</p>
+
+<h3>Why this check is safe</h3>
+<p>Punctuation between two words can be one token (",") or several in a row (",", then a quote mark, then a newline, and so on). Each extra token multiplies the probability by a number that is at most 1, so it can only keep it the same or make it smaller. That means a longer punctuation sequence is never more likely than its first token alone.</p>
+<div class="math">
+<div>P(", then ⏎") = P(",") × P("⏎" | ",") ≤ P(",")</div>
+<div>example: 0.31 × 0.2 = 0.062 ≤ 0.31</div>
+</div>
+<p>So if the plain word already beats the single best punctuation token by a clear margin, no longer punctuation sequence can beat it in this approximation, and we can skip the expensive search.</p>
+<p class="note">The limit: this check looks only at the next token. It does not look at the words after the gap. A comma might make the following words much more natural, even though the comma itself looks unlikely right now. That is why the margin has a safety buffer (0.5 nats) and why gaps that are not clearly plain go to Stage 2, which does look further.</p>
+
+<h3>How much work it saves</h3>
+<div class="figs">
+<div><b>40–60%</b><span>of gaps in typical dictation are settled by this check</span></div>
+<div><b>1</b><span>forward pass settles all of them at once</span></div>
+</div>
+<p>The rest go to Stage 2, one at a time, from the first doubtful gap onward.</p>
+</div></section>

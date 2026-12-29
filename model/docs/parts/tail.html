@@ -1,0 +1,27 @@
+
+<section class="band" id="settings"><div class="wrap">
+  <h2>Every setting, and what changing it does</h2>
+  <p class="lead">These are the values <code>uv run python live.py</code> uses. Each one trades accuracy for speed or delay.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Setting</th><th class="num">Value</th><th>What it controls</th><th>Raise it and…</th></tr></thead>
+    <tbody>
+      <tr><td>Model</td><td class="num">SmolLM2-135M</td><td>The language model: 30 layers, 49,152 tokens, 135 million weights, run in 32-bit floats on the CPU.</td><td>A bigger model (Qwen3-1.7B) is a little more accurate and about 10× slower per gap.</td></tr>
+      <tr><td>Context</td><td class="num">all text so far</td><td>The model sees every word written since Start, up to 8,192 tokens (about 6,000 words).</td><td>Nothing to raise: past the limit the code would need to drop old text.</td></tr>
+      <tr><td>Quick-check margin</td><td class="num">0.5 nats</td><td>Stage 1 accepts a plain space when it is at least e<sup>0.5</sup> ≈ 1.65× as likely as the best punctuation mark.</td><td>More gaps go to Stage 2: slower, slightly fewer missed marks.</td></tr>
+      <tr><td>Look-ahead</td><td class="num">4 words</td><td>Right context for Stage 2: the word after the gap plus 3 more.</td><td>Better at quotes and lists, but each gap waits longer before it is written.</td></tr>
+      <tr><td>Gap length</td><td class="num">2 tokens</td><td>Most tokens a gap may have in the search (", \"" is two; ":⏎⏎" is "⏎⏎" plus ":").</td><td>Longer gaps become possible (",\"⏎⏎"); one more model pass per level.</td></tr>
+      <tr><td>Beam</td><td class="num">16</td><td>Gap prefixes kept at each level of the search.</td><td>Rarer combinations survive; each pass gets wider.</td></tr>
+      <tr><td>Pruning margin</td><td class="num">8 nats</td><td>A gap whose own log-probability is more than 8 below the best finished candidate (about 3,000× less likely) is dropped.</td><td>Fewer early drops, more work.</td></tr>
+      <tr><td>Rescored</td><td class="num">8</td><td>Candidates scored exactly with all four words.</td><td>Wider final pass; rarely changes the winner.</td></tr>
+      <tr><td>Pause</td><td class="num">1.2 s</td><td>Silence after which pending words are decided without waiting for four.</td><td>Fewer early decisions; text appears later after you stop talking.</td></tr>
+      <tr><td>Gap tokens</td><td class="num">≈1,170</td><td>Tokens made only of Latin-script punctuation, symbols, spaces and line breaks. Digits only right after a line break; no spaces right after one.</td><td>Allowing all scripts (<code>--any-punct</code>) adds marks like ，and 。.</td></tr>
+      <tr><td>Remembered positions</td><td class="num">128</td><td>Probability lists kept for the latest positions, so going back a few words is free.</td><td>More memory: each list is 49,152 numbers, about 200 KB.</td></tr>
+      <tr><td>CPU threads</td><td class="num">6</td><td>Cores given to the language model; the rest are left for Nemotron.</td><td>Faster formatting, but Nemotron can fall behind.</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Files: <code>lm.py</code> (model, cache), <code>gap_search.py</code> (Stage 2), <code>stream_format.py</code> (Stage 1 and the loop), <code>live.py</code> (window, Nemotron connection).</p>
+</div></section>
+
+<footer>An explainer for the live dictation formatter. Example numbers are illustrative unless marked as measured.</footer>
+</body>
+</html>

@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QFile>
+#include <QStandardPaths>
 #include "clipboardwriter.h"
 class ClipboardWriterTest : public QObject {
     Q_OBJECT
@@ -18,10 +19,13 @@ private slots:
         QVERIFY(tools.isValid());
         oldPath = qgetenv("PATH");
         selection = tools.path() + "/selection";
-        qputenv("PATH", tools.path().toUtf8() + ':' + oldPath);
+        qputenv("PATH", tools.path().toUtf8());
         qputenv("SAYLINE_TEST_SELECTION", selection.toUtf8());
-        executable("wl-copy", "[ \"$SAYLINE_TEST_COPY_FAIL\" = 1 ] && exit 1\nprintf '%s\\n' \"$@\" > \"$SAYLINE_TEST_SELECTION.args\"\ncat > \"$SAYLINE_TEST_SELECTION\"\n");
-        executable("wl-paste", "if [ \"$SAYLINE_TEST_STALE\" = 1 ]; then printf 'old clipboard'; exit 0; fi\nif [ \"$SAYLINE_TEST_FIRST_STALE\" = 1 ] && [ ! -f \"$SAYLINE_TEST_SELECTION.attempt\" ]; then touch \"$SAYLINE_TEST_SELECTION.attempt\"; printf 'old clipboard'; else cat \"$SAYLINE_TEST_SELECTION\"; fi\n");
+        executable("wl-copy", "[ \"$SAYLINE_TEST_COPY_FAIL\" = 1 ] && exit 1\nprintf '%s\\n' \"$@\" > \"$SAYLINE_TEST_SELECTION.args\"\n/bin/cat > \"$SAYLINE_TEST_SELECTION\"\n");
+        executable("wl-paste", "if [ \"$SAYLINE_TEST_STALE\" = 1 ]; then printf 'old clipboard'; exit 0; fi\nif [ \"$SAYLINE_TEST_FIRST_STALE\" = 1 ] && [ ! -f \"$SAYLINE_TEST_SELECTION.attempt\" ]; then /usr/bin/touch \"$SAYLINE_TEST_SELECTION.attempt\"; printf 'old clipboard'; else /bin/cat \"$SAYLINE_TEST_SELECTION\"; fi\n");
+        for (const auto *name : {"wl-copy", "wl-paste"})
+            if (!QStandardPaths::findExecutable(name).startsWith(tools.path()))
+                qFatal("SAFETY: a real clipboard tool would be run");
     }
     void init() {
         qunsetenv("SAYLINE_TEST_COPY_FAIL"); qunsetenv("SAYLINE_TEST_STALE");

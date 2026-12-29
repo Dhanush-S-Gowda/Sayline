@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the punctuator decides</title>
+<meta name="claude:search" content="An animation of a live dictation formatter: a speech recogniser's text streams in, its punctuation is stripped, and a small language model rebuilds the punctuation gap by gap, with a quick check for each gap, bars for the candidate marks, and a strip showing which tokens the cache lets it skip. Play, step and restart controls; black and white with a mint accent.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0b0b0b);--ink:light-dark(#0b0b0b,#f2f2f2);--soft:light-dark(#6a6a6a,#9a9a9a);--line:light-dark(#e2e2e2,#2a2a2a);--chip:light-dark(#f2f2f2,#1a1a1a);--mint:#b8f5d0;--red:light-dark(#d4380d,#ff7a52)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+.mono,.chip,.slot,.bar .lab,.fmt{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between;padding:18px max(4vw,16px);border-bottom:1px solid var(--line)}
+h1{font:700 clamp(24px,3.4vw,36px)/1.05 "Space Grotesk",Inter,sans-serif;margin:0}
+.ctl{display:flex;gap:8px;flex-wrap:wrap}
+button,select{font:600 15px Inter,system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:999px;border:1px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer}
+button.main{background:var(--ink);color:var(--bg)}
+button:focus-visible,select:focus-visible{outline:3px solid var(--mint);outline-offset:2px}
+main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:clamp(16px,2.5vw,32px);padding:20px max(4vw,16px) 28px;max-width:1400px;margin:0 auto}
+@media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}}
+.lane{border:1px solid var(--line);border-radius:12px;padding:12px 14px 14px;margin-bottom:14px;background:var(--bg)}
+.lane h2{font:600 13.5px Inter,sans-serif;color:var(--soft);margin:0 0 8px;display:flex;justify-content:space-between;gap:8px}
+.raw{font-size:18px;line-height:1.7;min-height:3.4em}
+.raw span{transition:opacity .5s,color .3s}
+.raw .mk.strip{color:var(--red);text-decoration:line-through;opacity:0}
+.raw .low{color:var(--red)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;min-height:2.4em}
+.chip{background:var(--chip);border:1px solid var(--line);border-radius:6px;padding:2px 8px;font-size:15px;transition:all .25s;opacity:0;transform:translateY(-6px)}
+.chip.in{opacity:1;transform:none}
+.chip.done{opacity:.35}
+.chip.cur{border:2px solid var(--ink);background:var(--bg)}
+.chip.look{border-color:#5fd394;background:color-mix(in srgb,var(--mint) 45%,transparent)}
+.chip.swap{background:var(--mint);color:#0b0b0b}
+.fmt{font-size:19px;line-height:1.75;white-space:pre-wrap;min-height:7em;font-family:"Space Grotesk",Inter,sans-serif}
+.fmt .g{background:var(--mint);color:#0b0b0b;border-radius:4px;box-shadow:0 0 0 2px var(--mint);transition:background 1.5s,box-shadow 1.5s}
+.raw .mk.gone{display:none}
+.fmt .g.old{background:transparent;box-shadow:none;color:inherit}
+.slot{display:inline-block;min-width:1.7em;height:1.25em;vertical-align:-.2em;border:2px dashed var(--ink);border-radius:5px;margin:0 3px;animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.35}}
+.card{border:2px solid var(--ink);border-radius:14px;padding:16px;margin-bottom:14px}
+.gapname{font:700 22px "Space Grotesk",Inter,sans-serif;margin:0 0 12px;min-height:1.2em}
+.gapname .slot{animation:none}
+.step{border-top:1px solid var(--line);padding-top:10px;margin-top:10px;transition:opacity .3s}
+.step.off{opacity:.25}
+.step h3{font:600 14px Inter,sans-serif;margin:0 0 8px;display:flex;justify-content:space-between;gap:8px}
+.step h3 em{font-style:normal;font-weight:500;color:var(--soft)}
+.bars{display:grid;gap:6px}
+.bar{display:grid;grid-template-columns:8.5em minmax(0,1fr) 3.2em;gap:8px;align-items:center;font-size:14px}
+.bar .lab{white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.bar .tr{height:16px;background:var(--chip);border-radius:4px;overflow:hidden}
+.bar .fl{display:block;height:100%;width:0;background:var(--soft);transition:width .6s ease-out}
+.bar.win .fl{background:#3ccf7f}
+.bar.win{font-weight:700}
+.bar .v{text-align:right;font-variant-numeric:tabular-nums}
+.verdict{margin-top:8px;font-weight:600;min-height:1.5em}
+.pill{display:inline-block;border-radius:999px;padding:1px 10px;font-size:13.5px}
+.pill.ok{background:var(--mint);color:#0b0b0b}
+.pill.no{background:var(--ink);color:var(--bg)}
+.cache{display:flex;flex-wrap:wrap;gap:3px;margin:6px 0 8px}
+.cache i{width:13px;height:13px;border-radius:3px;background:var(--line);transition:background 1.2s}
+.cache i.new{background:#3ccf7f}
+.cap{font-size:15px;color:var(--soft);min-height:3em}
+.legend{display:flex;gap:14px;font-size:13.5px;color:var(--soft);flex-wrap:wrap}
+.legend b{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:5px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>From Nemotron's words to formatted text</h1>
+  <div class="ctl">
+    <button id="play" class="main">Play</button>
+    <button id="stepb">Step</button>
+    <button id="reset">Restart</button>
+    <select id="speed" aria-label="Speed"><option value="0.6">Slow</option><option value="1" selected>Normal</option><option value="2">Fast</option></select>
+  </div>
+</header>
+
+<main>
+  <div>
+    <section class="lane"><h2><span>1. Nemotron hears</span><span id="l1n"></span></h2><div class="raw" id="raw"></div></section>
+    <section class="lane"><h2><span>2. Its punctuation removed: just words</span><span id="l2n"></span></h2><div class="chips" id="chips"></div></section>
+    <section class="lane"><h2><span>3. Language model writes it again</span><span id="l3n"></span></h2><div class="fmt" id="fmt"></div></section>
+  </div>
+  <div>
+    <div class="card" aria-live="polite">
+      <p class="gapname" id="gapname">Press Play</p>
+      <div class="step off" id="s1"><h3><span>Quick check: space or a mark?</span><em>≈0.05 s</em></h3><div class="bars" id="s1bars"></div><div class="verdict" id="s1v"></div></div>
+      <div class="step off" id="s2"><h3><span>Unsure, so try every mark with the next 4 words</span><em>≈0.3 s</em></h3><div class="bars" id="s2bars"></div></div>
+    </div>
+    <section class="lane"><h2><span>Model memory (KV cache)</span><span id="cn"></span></h2>
+      <div class="cache" id="cache"></div>
+      <div class="legend"><span><b style="background:var(--line)"></b>reused, not recomputed</span><span><b style="background:#3ccf7f"></b>computed now</span></div>
+    </section>
+    <p class="cap" id="cap">Numbers are illustrative.</p>
+  </div>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const RAW = "Hi team. Thanks for joining the call. Sarah asked, can we make the phone number optional. We need three things. One, finish the pricing page. Two, train the support team.";
+const NAMES = new Set(["Sarah"]);
+// One entry per gap, left to right. s1 = [plain %, best mark, mark %]; c = candidates [text, %]; g = gap written; w = word(s) written; take = words used
+const G = [
+  {w:"Hi", g:"", c:[["Hi team",91],["hi team",6],["\"Hi team",3]], first:true},
+  {s1:[62,",",9]},
+  {s1:[4,",",38], c:[[", thanks for",47],["! Thanks for",34],[". Thanks for",6],[", Thanks for",6]], g:", ", w:"thanks"},
+  {s1:[70,",",3]},{s1:[55,",",2]},{s1:[48,",",1]},{s1:[40,",",2]},
+  {s1:[1,".",52], c:[[". Sarah asked",80],["! Sarah asked",9],[", Sarah asked",6]], g:". ", w:"Sarah"},
+  {s1:[20,",",4]},
+  {s1:[0.4,",",31], c:[[", \"Can we",53],[", “Can we",22],[": “Can we",8],[": Can we",6]], g:", \"", w:"Can"},
+  {s1:[41,",",0.8]},{s1:[35,",",1]},{s1:[50,",",1]},{s1:[12,",",1]},{s1:[30,",",2]},{s1:[6,",",0.2]},
+  {s1:[1,"?",35], c:[["?\" We need",58],["? We need",20],[".\" We need",9],["?\" we need",4]], g:"?\" ", w:"We"},
+  {s1:[30,",",2]},{s1:[18,",",1]},{s1:[45,",",1]},
+  {s1:[0.1,":",15], c:[[":⏎1. Finish the",45],[".⏎1. Finish the",33],[": one, finish",12],[". One, finish",6]], g:":\n", w:"1. Finish", take:2, num:"1."},
+  {s1:[60,",",1]},{s1:[20,",",1]},{s1:[40,",",2]},
+  {s1:[0.2,".",40], c:[[".⏎2. Train the",88],[".⏎⏎2. Train the",11],[". Two, train",1]], g:".\n", w:"2. Train", take:2, num:"2."},
+  {s1:[55,",",1]},{s1:[25,",",1]},{s1:[40,",",2]},
+  {end:true, c:[[".  (end)",90],["!  (end)",6],["?  (end)",4]], g:".", w:""}
+];
+
+// raw text pieces: words and marks
+const parts = RAW.match(/[A-Za-z']+|[^\sA-Za-z']/g);
+let sentStart = true;
+const rawP = parts.map(t => {
+  const word = /[A-Za-z]/.test(t);
+  const p = {t, word, low: word && sentStart && /[A-Z]/.test(t[0]) && !NAMES.has(t)};
+  if (word) sentStart = false; else if (".?!".includes(t)) sentStart = true;
+  return p;
+});
+const WORDS = rawP.filter(p => p.word).map(p => p.low ? p.t.toLowerCase() : p.t);
+
+let frames = [], fi = 0, timer = null, playing = false;
+let st;
+
+function reset(){
+  stop();
+  st = {raw:0, chips:0, done:0, out:[], cache:0, newc:0, cur:-1, look:[]};
+  $("raw").innerHTML = ""; $("chips").innerHTML = ""; $("fmt").innerHTML = "";
+  $("cache").innerHTML = ""; $("gapname").textContent = "Press Play";
+  ["s1","s2"].forEach(i => $(i).classList.add("off"));
+  $("s1bars").innerHTML = $("s2bars").innerHTML = $("s1v").innerHTML = "";
+  $("cap").textContent = "Numbers are illustrative.";
+  ["l1n","l2n","l3n","cn"].forEach(i => $(i).textContent = "");
+  build(); fi = 0;
+}
+
+const esc = s => s.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+const vis = s => s.replace(/ /g,"·").replace(/\n/g,"⏎");
+function bars(el, rows, winIdx){
+  el.innerHTML = rows.map((r,i) => `<div class="bar${i===winIdx?" win":""}"><span class="lab">${esc(r[0])}</span><span class="tr"><span class="fl"></span></span><span class="v">${r[1]<1?"<1":Math.round(r[1])}%</span></div>`).join("");
+  requestAnimationFrame(() => requestAnimationFrame(() => el.querySelectorAll(".fl").forEach((f,i) => f.style.width = Math.max(1, rows[i][1]) + "%")));
+}
+function renderFmt(slot){
+  $("fmt").innerHTML = st.out.map(p => p.g ? `<span class="g${p.old?" old":""}">${esc(p.t)}</span>` : esc(p.t)).join("") + (slot ? '<span class="slot"></span>' : "");
+  $("l3n").textContent = st.done + " of " + WORDS.length + " words placed";
+}
+function renderChips(){
+  const els = $("chips").children;
+  for (let i = 0; i < els.length; i++){
+    els[i].className = "chip in" + (i < st.done ? " done" : "") + (i === st.cur ? " cur" : "") + (st.look.includes(i) && i !== st.cur ? " look" : "") + (st.swap && st.swap.includes(i) ? " swap" : "");
+  }
+}
+function addCache(n){
+  const c = $("cache");
+  c.querySelectorAll("i.new").forEach(x => x.classList.remove("new"));
+  for (let k = 0; k < n; k++){ const i = document.createElement("i"); i.className = "new"; c.appendChild(i); }
+  st.cache += n;
+  $("cn").textContent = `${n} new, ${st.cache - n} reused`;
+}
+const tokCount = (g, w) => (g.replace(/ /g,"").length) + (w ? w.split(" ").length : 0) + (w && /\d\./.test(w) ? 1 : 0);
+
+function build(){
+  frames = [];
+  const F = (d, f) => frames.push({d, f});
+  // 1. Nemotron streams
+  F(300, () => $("cap").textContent = "While you speak, Nemotron sends its text, with its own punctuation.");
+  rawP.forEach((p, i) => F(p.word ? 120 : 60, () => {
+    const s = document.createElement("span");
+    s.textContent = (p.word && i > 0 ? " " : "") + p.t;
+    if (!p.word) s.className = "mk"; else if (p.low) s.dataset.low = "1";
+    $("raw").appendChild(s);
+    $("l1n").textContent = $("raw").textContent.split(" ").length + " words";
+  }));
+  // 2. strip
+  F(1200, () => {
+    $("cap").textContent = "Its punctuation is thrown away and its sentence capitals are lowered. Names stay.";
+    $("raw").querySelectorAll(".mk").forEach(s => s.classList.add("strip"));
+    $("raw").querySelectorAll("[data-low]").forEach(s => { s.classList.add("low"); s.textContent = s.textContent.toLowerCase(); });
+  });
+  F(900, () => {
+    $("raw").querySelectorAll(".mk").forEach(s => s.classList.add("gone"));
+    $("chips").innerHTML = WORDS.map(w => `<span class="chip">${esc(w)}</span>`).join("");
+    requestAnimationFrame(() => [...$("chips").children].forEach((c, i) => setTimeout(() => c.classList.add("in"), i * 25)));
+    $("l2n").textContent = WORDS.length + " words";
+  });
+  F(700, () => $("cap").textContent = "Now the language model decides every gap, left to right.");
+  // 3. gaps
+  let wi = 0;
+  G.forEach(gp => {
+    const i = wi, prev = WORDS[i - 1], next = WORDS[i];
+    const unsure = !!gp.c;
+    const label = gp.end ? `${esc(prev)} <span class="slot"></span> end` : gp.first ? `start <span class="slot"></span> ${esc(next)}` : `${esc(prev)} <span class="slot"></span> ${esc(next)}`;
+    F(unsure ? 700 : 350, () => {
+      st.cur = gp.end ? -1 : i; st.look = []; st.swap = null;
+      $("gapname").innerHTML = label;
+      $("s2").classList.add("off"); $("s2bars").innerHTML = "";
+      st.out.forEach(p => p.old = true);
+      renderChips(); renderFmt(true);
+    });
+    if (gp.s1){
+      const [pl, mk, mp] = gp.s1, ok = !unsure;
+      F(unsure ? 1100 : 650, () => {
+        $("s1").classList.remove("off");
+        bars($("s1bars"), [["space", pl], [`"${mk}"`, mp]], ok ? 0 : 1);
+        $("s1v").innerHTML = ok ? '<span class="pill ok">space wins clearly: done</span>' : '<span class="pill no">a mark is likelier: unsure</span>';
+        $("cap").textContent = ok ? "One quick model look. The plain space clearly wins, so nothing else is tried." : "The quick check is not sure, so this gap gets the full search.";
+      });
+    } else {
+      F(10, () => { $("s1").classList.add("off"); $("s1bars").innerHTML = ""; $("s1v").innerHTML = ""; });
+    }
+    if (unsure){
+      F(1700, () => {
+        $("s2").classList.remove("off");
+        st.look = gp.end ? [] : [i, i + 1, i + 2, i + 3].filter(k => k < WORDS.length);
+        renderChips();
+        bars($("s2bars"), gp.c, -1);
+        $("cap").textContent = gp.end ? "Speech ended: which mark ends the text?" : "Every mark (and mix of marks) is tried, then each is scored together with the next 4 words (green).";
+      });
+      F(1100, () => {
+        bars($("s2bars"), gp.c, 0);
+        $("cap").textContent = `Highest score wins: ${gp.c[0][0]}` + (gp.num ? `. The spoken word "${WORDS[i]}" becomes the list number ${gp.num}.` : "");
+        if (gp.num){ st.swap = [i, i + 1]; renderChips(); }
+      });
+    }
+    const take = gp.take || (gp.end ? 0 : 1);
+    const g = unsure ? gp.g : " ";
+    const w = gp.w !== undefined ? gp.w : next;
+    F(unsure ? 1000 : 300, () => {
+      if (g) st.out.push({t: g, g: g.trim() !== "" || g.includes("\n")});
+      if (w) st.out.push({t: w});
+      st.done = Math.min(WORDS.length, st.done + take); st.cur = -1; st.look = []; st.swap = null;
+      renderChips(); renderFmt(false);
+      addCache(tokCount(g, w));
+      if (gp.end){ $("gapname").textContent = "Done"; $("cap").textContent = "Finished. Only the green squares were ever computed; everything grey was reused."; }
+    });
+    wi += take;
+  });
+}
+
+function stop(){ playing = false; clearTimeout(timer); $("play").textContent = "Play"; }
+function tick(){
+  if (!playing) return;
+  if (fi >= frames.length){ stop(); return; }
+  const fr = frames[fi++]; fr.f();
+  timer = setTimeout(tick, fr.d / +$("speed").value);
+}
+$("play").addEventListener("click", () => {
+  if (playing){ stop(); return; }
+  if (fi >= frames.length) reset();
+  playing = true; $("play").textContent = "Pause"; tick();
+});
+$("stepb").addEventListener("click", () => {
+  stop();
+  if (fi >= frames.length) reset();
+  // run frames until the next gap card or meaningful pause
+  do { frames[fi++].f(); } while (fi < frames.length && frames[fi].d < 250);
+});
+$("reset").addEventListener("click", reset);
+reset();
+}
+</script>
+</body>
+</html>

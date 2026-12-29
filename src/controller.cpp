@@ -1,6 +1,7 @@
 #include "controller.h"
 #include "pastekeys.h"
 #include "runtime.h"
+#include "words.h"
 #include <QUuid>
 #include <QAudioDevice>
 #include <QCoreApplication>
@@ -12,14 +13,13 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QJsonArray>
 #include <QMediaDevices>
 #include <QNetworkReply>
 #include <QSaveFile>
-#include <QSettings>
 #include <QStandardPaths>
 #include <QTcpServer>
 #include <QtEndian>
@@ -36,12 +36,37 @@ QString historyPath() {
     return stateDirectory() + "/transcripts";
 }
 void pruneHistory() { pruneSessionHistory(); }
-
+// The user's words, read at every session start.
+std::vector<std::string> readWords() {
+    auto path = qEnvironmentVariable("SAYLINE_WORDS");
+    if (path.isEmpty())
+        path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/sayline/words.txt";
+    QFile file(path);
+    if (!file.exists()) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        if (file.open(QIODevice::WriteOnly | QIODevice::NewOnly, QFile::ReadOwner | QFile::WriteOwner)) {
+            file.write("# Names and terms Sayline should spell your way, one per line.\n"
+                       "# Lines starting with # are ignored. At most 200 entries of 64 letters are used.\n");
+            file.close();
+        }
+    }
+    if (!file.open(QIODevice::ReadOnly)) return {};
+    constexpr qsizetype limit = 1 << 20;
+    auto text = file.read(limit + 1);
+    if (text.size() > limit) text.truncate(text.lastIndexOf('\n') + 1);  // no half a word
+    int ignored = 0;
+    auto words = sayline::parseWordList(text.toStdString(), &ignored);
+    if (ignored) runtimeEvent("words.limit", {{"used", int(words.size())}, {"ignored", ignored}});
+    return words;
+}
+QString joinText(const QString &formatted, const QString &pending) {
+    const bool space = !formatted.isEmpty() && !pending.isEmpty() && !formatted.back().isSpace();
+    return formatted + (space ? " " : "") + pending;
+}
 }
 
-Controller::Controller(QObject *parent) : QObject(parent) {
-    m_punctuationEnabled = QSettings().value("dictation/punctuationEnabled", false).toBool();
-    m_transcript.setPunctuationEnabled(m_punctuationEnabled);
+Controller::Controller(QObject *parent, FormatterFactory factory)
+    : QObject(parent), m_factory(factory ? std::move(factory) : liveFormatterFactory()) {
     connect(this, &Controller::shortcutSoundRequested, this, [this] {
         if (!m_soundPlayer) {
             m_soundOutput = std::make_unique<QAudioOutput>();
@@ -67,18 +92,14 @@ Controller::Controller(QObject *parent) : QObject(parent) {
             fail("KWin has not reported the focused app. See sayline.log for bridge diagnostics.");
     });
     connect(&m_clipboard, &ClipboardWriter::ready, this, [this] {
-        if (m_phase == Exiting || m_phase == Failed) { m_injecting = false; return; }
-        if (m_focusId != m_injectionFocus) {
-            m_injecting = false;
-            fail("Focus changed during clipboard publication. No paste keys were sent."); return;
-        }
-        runtimeEvent("clipboard.verified", {{"characters", m_pendingText.size()}});
-        injectKeys(m_pendingKeys + pasteKeysForApp(m_focusClass));
+        if (m_phase != Pasting) { m_injecting = false; return; }
+        runtimeEvent("clipboard.verified", {{"characters", m_finalText.size()}});
+        sendPasteKeys();
     });
     connect(&m_clipboard, &ClipboardWriter::failed, this, [this](const QString &message) {
-        m_injecting = false; m_insertionFailed = true;
+        m_injecting = false;
         runtimeEvent("clipboard.failed", {{"message", message}});
-        fail(message);
+        fail(message, false);  // the clipboard itself failed: do not try again
     });
     m_poll.setInterval(250);
     m_idle.setSingleShot(true);
@@ -88,10 +109,26 @@ Controller::Controller(QObject *parent) : QObject(parent) {
     m_keyDeadline.setInterval(5000);
     m_killTimer.setSingleShot(true);
     m_killTimer.setInterval(3000);
-    m_insertionTimer.setInterval(90);
+    m_engineDeadline.setSingleShot(true);
+    m_engineDeadline.setInterval(15000);
+    m_engineDeadline.setTimerType(Qt::PreciseTimer);  // a coarse one may fire 750 ms early
+    m_doneTimer.setSingleShot(true);
+    m_doneTimer.setInterval(1400);
+    m_elapsedTimer.setInterval(200);
+    connect(&m_doneTimer, &QTimer::timeout, this, &Controller::changed);
+    connect(&m_elapsedTimer, &QTimer::timeout, this, [this] {
+        const int seconds = int(m_listenTime.elapsed() / 1000);
+        if (seconds != m_elapsed) { m_elapsed = seconds; emit changed(); }
+    });
+    connect(&m_engineDeadline, &QTimer::timeout, this, [this] {
+        if (m_phase != Formatting) return;
+        runtimeEvent("formatter.timeout");
+        if (m_formatter) m_formatter->cancel();
+        // An answer made from older text would drop words.
+        publishText(m_engineSource == heard() ? joinText(m_engineText, m_enginePending) : heard());
+    });
     connect(&m_poll, &QTimer::timeout, this, &Controller::pollReady);
     connect(&m_idle, &QTimer::timeout, this, &Controller::beginExit);
-    connect(&m_insertionTimer, &QTimer::timeout, this, &Controller::pumpInsertion);
     connect(&m_deadline, &QTimer::timeout, this, [this] {
         if (m_phase == Finalizing) {
             m_lastError = "Finalization timed out; partial text may be incomplete.";
@@ -134,7 +171,7 @@ Controller::Controller(QObject *parent) : QObject(parent) {
         m_ready = false;
         runtimeEvent("backend.exit", {{"code", code}});
         if (m_phase == Exiting) { m_killTimer.stop(); QCoreApplication::quit(); }
-        else { qWarning().noquote() << m_backendLog; fail(QString("nemo-speech exited (%1). Press Ctrl+Space to close and retry.").arg(code)); }
+        else if (m_phase != Formatting && m_phase != Pasting) { qWarning().noquote() << m_backendLog; fail(QString("nemo-speech exited (%1). Press Ctrl+Space to close and retry.").arg(code)); }
     });
     connect(&m_socket, &QWebSocket::textMessageReceived, this, &Controller::handleMessage);
     connect(&m_socket, &QWebSocket::disconnected, this, [this] {
@@ -145,30 +182,23 @@ Controller::Controller(QObject *parent) : QObject(parent) {
         if (m_phase == Connecting || m_phase == Listening || m_phase == Finalizing)
             fail("Speech connection failed: " + m_socket.errorString());
     });
+    // The text is already in the clipboard, so a paste failure is not an error.
     connect(&m_keyDeadline, &QTimer::timeout, this, [this] {
+        runtimeEvent("insertion.timeout");
         m_keys.kill();
-        m_insertionFailed = true;
-        fail("Typing timed out. Check ydotoold and its socket permissions.");
+        if (m_phase == Pasting) endSession("Copied, press Ctrl+V");
     });
     connect(&m_keys, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) {
-            m_keyDeadline.stop(); m_injecting = false; m_insertionFailed = true;
-            fail("Cannot start ydotool. Install it and configure ydotoold.");
-        }
+        if (error != QProcess::FailedToStart) return;
+        runtimeEvent("insertion.unavailable");
+        if (m_phase == Pasting) endSession("Copied, press Ctrl+V");
+        else m_injecting = false;
     });
     connect(&m_keys, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus exitStatus) {
-        m_keyDeadline.stop();
         runtimeEvent("insertion.finished", {{"code", code}, {"normal_exit", exitStatus == QProcess::NormalExit}});
-        if (m_phase == Exiting) return;
-        if (code || exitStatus != QProcess::NormalExit) {
-            m_injecting = false; m_insertionFailed = true;
-            fail("Typing failed: " + QString::fromUtf8(m_keys.readAllStandardError()).left(240));
-            return;
-        }
-        m_inserted = m_pendingText;
-        // Give the target time to consume this clipboard offer before replacing it.
-        QTimer::singleShot(110, this, [this] { m_injecting = false; pumpInsertion(); });
+        if (m_phase != Pasting) { m_injecting = false; return; }
+        endSession(code || exitStatus != QProcess::NormalExit ? "Copied, press Ctrl+V" : "Pasted");
     });
     pruneHistory();
     m_idle.start();
@@ -197,19 +227,8 @@ void Controller::toggleForWindow(const QString &windowId) {
         runtimeEvent("overlay.target", {{"window", windowId}});
     }
     if (m_shown) stopSession();
-    else if (m_phase == Finalizing || m_injecting) m_restart = !m_restart;
+    else if (finishing() || m_injecting) m_restart = !m_restart;
     else startSession();
-}
-void Controller::setPunctuationEnabled(bool enabled) {
-    if (m_punctuationEnabled == enabled) return;
-    m_punctuationEnabled = enabled;
-    m_transcript.setPunctuationEnabled(enabled);
-    runtimeEvent("punctuation.toggle", {{"enabled", enabled}, {"raw_characters", m_transcript.rawDisplay().size()}});
-    QSettings().setValue("dictation/punctuationEnabled", enabled);
-    emit changed();
-    saveHistory();
-    // A toggle affects only new words; previously recognized words retain their mode.
-    if (!m_sessionId.isEmpty() && m_phase != Idle) pumpInsertion();
 }
 void Controller::Quit() { beginExit(); }
 void Controller::Focus(const QString &id, const QString &resourceClass, const QString &token) {
@@ -276,18 +295,77 @@ void Controller::initializeFocusBridge() {
         });
     });
 }
+QString Controller::stage() const {
+    switch (m_phase) {
+    case WaitingForFocus: case Loading: case Connecting: return m_shown ? "preparing" : "hidden";
+    case Listening: return "listening";
+    case Finalizing: case Formatting: case Pasting: return "finishing";
+    case Failed: return m_shown ? "error" : "hidden";
+    case Idle: return m_doneTimer.isActive() ? "done" : "hidden";
+    case Exiting: break;
+    }
+    return "hidden";
+}
+QString Controller::formatted() const {
+    if (m_final) return m_finalText;
+    return m_engineFailed ? heard() : m_engineText;
+}
+QString Controller::pending() const {
+    if (m_final || m_engineFailed) return {};
+    return m_engineSource.isEmpty() ? heard() : m_enginePending;  // nothing back yet
+}
+QString Controller::transcript() const { return joinText(formatted(), pending()); }
+FormatterWorker &Controller::formatter() {
+    if (m_formatter) return *m_formatter;
+    m_formatter = new FormatterWorker(m_factory);
+    m_formatter->moveToThread(&m_formatterThread);
+    connect(&m_formatterThread, &QThread::finished, m_formatter, &QObject::deleteLater);
+    connect(m_formatter, &FormatterWorker::updated, this,
+            [this](quint64 session, const QString &source, const QString &text, const QString &rest) {
+        if (session != m_sessionNumber || m_final) return;
+        m_engineSource = source; m_engineText = text; m_enginePending = rest;
+        emit changed();
+    });
+    connect(m_formatter, &FormatterWorker::finished, this, [this](quint64 session, const QString &text) {
+        if (session != m_sessionNumber || m_phase != Formatting) return;
+        publishText(text.isEmpty() ? heard() : text);
+    });
+    connect(m_formatter, &FormatterWorker::unavailable, this, [this](quint64 session) {
+        if (session != m_sessionNumber) return;
+        m_engineFailed = true;
+        if (m_phase == Formatting) publishText(heard());
+        else emit changed();
+    });
+    m_formatterThread.start();
+    return *m_formatter;
+}
+void Controller::stopFormatter() {
+    if (!m_formatter) return;
+    m_formatter->stop();
+    m_formatterThread.quit();
+    m_formatterThread.wait();  // at most the step in progress
+    m_formatter = nullptr;
+}
+void Controller::feedFormatter() {
+    if ((m_phase == Listening || m_phase == Finalizing) && !m_engineFailed)
+        formatter().post(m_sessionNumber, m_words, heard());
+}
 void Controller::startSession() {
-    m_idle.stop(); m_restart = false; m_shown = true;
-    m_transcript.clear(); m_transcript.setPunctuationEnabled(m_punctuationEnabled); m_inserted.clear(); m_pendingText.clear();
-    m_lastError.clear(); m_insertionFailed = false;
+    m_idle.stop(); m_doneTimer.stop(); m_restart = false; m_shown = true;
+    m_phase = Idle;  // a quiet earlier failure must not swallow this session's
+    m_transcript.clear();
+    m_lastError.clear();
+    ++m_sessionNumber; m_engineFailed = m_final = false; m_elapsed = 0;
+    m_engineSource.clear(); m_engineText.clear(); m_enginePending.clear(); m_finalText.clear();
+    m_words = readWords();
     m_started = QDateTime::currentDateTimeUtc();
     m_sessionId = m_started.toString("yyyyMMdd'T'HHmmsszzz'Z'") + "-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
     runtimeEvent("session.start", {{"session", m_sessionId}});
     saveHistory();
     m_level = 0;
-    for (const auto &command : {"ydotool", "wl-copy", "wl-paste"}) {
+    for (const auto &command : {"wl-copy", "wl-paste"}) {
         if (QStandardPaths::findExecutable(command).isEmpty()) {
-            fail(QString("Missing %1. Install ydotool and wl-clipboard before dictating.").arg(command)); return;
+            fail(QString("Missing %1. Install wl-clipboard before dictating.").arg(command)); return;
         }
     }
     if (!m_bridgeReady || m_focusId.isEmpty()) {
@@ -298,6 +376,7 @@ void Controller::startSession() {
     ensureBackend();
 }
 void Controller::ensureBackend() {
+    formatter().post(m_sessionNumber, m_words, {});  // load the model alongside Nemotron
     if (m_ready && m_backend.state() == QProcess::Running) { openSocket(); return; }
     setPhase(Loading, "Loading Nemotron…");
     m_loadTime.start();
@@ -311,7 +390,8 @@ void Controller::ensureBackend() {
         m_backendLog.clear();
         runtimeEvent("backend.start", {{"model", "nemotron-en"}, {"device", "cpu"}, {"port", port}});
         m_backend.start("nemo-speech", {"serve", "--asr-model", "nemotron-en", "--device", "cpu",
-                                       "--host", host, "--port", QString::number(port)});
+                                       "--host", host, "--port", QString::number(port),
+                                       "--asr.streaming.rnnt_right_context", "6"});  // 0.56 s look-ahead
     }
     m_poll.start(); pollReady();
 }
@@ -366,10 +446,11 @@ void Controller::handleMessage(const QString &message) {
         if (event.value("transcript").isString()) m_transcript.snapshot(event.value("transcript").toString());
         else if (event.value("delta").isString()) m_transcript.delta(event.value("delta").toString());
         if (!m_snapshotTimer.isActive()) m_snapshotTimer.start();
+        feedFormatter();
         emit changed();
     } else if (type.endsWith(".completed")) {
         if (!event.value("transcript").isString()) { fail("Missing completed transcript."); return; }
-        m_transcript.complete(event.value("transcript").toString()); saveHistory(); emit changed();
+        m_transcript.complete(event.value("transcript").toString()); feedFormatter(); saveHistory(); emit changed();
     } else if (type == "input_audio_buffer.committed" && m_phase == Finalizing) finishSession();
 }
 void Controller::startAudio() {
@@ -386,8 +467,8 @@ void Controller::startAudio() {
     m_audioDevice = m_audio->start();
     if (!m_audioDevice || m_audio->error() != QAudio::NoError) { fail("Cannot open the microphone."); return; }
     connect(m_audioDevice, &QIODevice::readyRead, this, &Controller::readAudio);
+    m_listenTime.start(); m_elapsedTimer.start();
     setPhase(Listening, "Listening…");
-    m_insertionTimer.start();
 }
 void Controller::readAudio() {
     if (!m_audioDevice || m_phase != Listening) return;
@@ -422,6 +503,7 @@ void Controller::stopAudio() {
     m_audioDevice = nullptr;
     if (m_audio) { m_audio->stop(); m_audio.reset(); }
     m_level = 0;
+    m_elapsedTimer.stop();
 }
 void Controller::stopSession() {
     m_focusDeadline.stop();
@@ -432,57 +514,95 @@ void Controller::stopSession() {
         m_socket.sendTextMessage("{\"type\":\"input_audio_buffer.commit\"}");
         m_deadline.start(4000);
     } else {
-        m_poll.stop(); m_deadline.stop();
+        m_poll.stop(); m_deadline.stop(); m_doneTimer.stop();
+        if (m_formatter) m_formatter->cancel();
         setPhase(Idle, "Ready"); m_socket.abort();
         saveHistory();
     }
     emit changed();
 }
+// The recogniser is done: let the engine finish, then copy and paste.
 void Controller::finishSession() {
     m_deadline.stop(); stopAudio();
-    setPhase(Idle, "Ready"); m_socket.close();
-    saveHistory();
-    pumpInsertion();
+    const auto text = heard();
+    if (text.trimmed().isEmpty()) {
+        if (m_formatter) m_formatter->cancel();
+        m_injecting = false; setPhase(Idle, "Ready"); m_socket.abort();
+        if (m_restart) startSession();
+        return;
+    }
+    setPhase(Formatting, "Finishing…"); m_socket.abort();
+    if (m_engineFailed) {
+        publishText(text);
+    } else {
+        m_engineDeadline.start();
+        formatter().post(m_sessionNumber, m_words, text, true);
+    }
 }
-void Controller::fail(const QString &message) {
-    if (m_phase == Exiting) return;
+void Controller::publishText(const QString &text) {
+    m_engineDeadline.stop();
+    m_recovery.reset();  // an older rescue copy must not replace this text
+    m_finalText = text; m_final = true; m_injecting = true;
+    setPhase(Pasting, "Finishing…");
+    runtimeEvent("clipboard.publish", {{"bytes", text.toUtf8().size()}});
+    m_clipboard.publish(text);
+}
+// Only paste keys, once, for the app that has focus now. Never a deletion.
+void Controller::sendPasteKeys() {
+    if (m_focusId.isEmpty()) { endSession("Copied, press Ctrl+V"); return; }
+    const auto keys = pasteKeysForApp(m_focusClass);
+    runtimeEvent("insertion.start", {{"key_events", keys.size()}, {"class", m_focusClass}, {"characters", m_finalText.size()}});
+    m_keyDeadline.start();  // first: a failure to start may be reported at once
+    m_keys.start("ydotool", QStringList{"key", "--key-delay", "2"} + keys);
+}
+void Controller::endSession(const QString &status) {
+    m_keyDeadline.stop(); m_injecting = false;
+    m_doneTimer.start();
+    setPhase(Idle, status);
+    if (m_restart) startSession();
+}
+void Controller::fail(const QString &message, bool keepWords) {
+    if (m_phase == Exiting || m_phase == Failed) return;  // the first error stands
     qWarning().noquote() << message;
     runtimeEvent("session.error", {{"message", message}, {"session", m_sessionId}});
-    m_focusDeadline.stop();
+    // Stopped with nothing heard: there is nothing to report.
+    if (m_phase == Finalizing && heard().trimmed().isEmpty()) { finishSession(); return; }
+    QString words;
+    if (keepWords && (m_phase == Listening || finishing())) words = m_final ? m_finalText : heard();
+    // An error with nothing on screen (an idle backend exit, say) stays quiet.
+    m_shown = m_shown || finishing();
+    m_focusDeadline.stop(); m_engineDeadline.stop(); m_doneTimer.stop(); m_keyDeadline.stop();
     m_clipboard.cancel();
+    if (m_formatter) m_formatter->cancel();
     if (m_keys.state() == QProcess::NotRunning) m_injecting = false;
     m_restart = false;
     m_lastError = message; m_poll.stop(); m_deadline.stop(); stopAudio();
-    setPhase(Failed, message); m_socket.abort(); m_insertionTimer.stop();
+    // One short line, with room for "Text copied." after it. The log has it all.
+    auto reason = message.simplified();
+    if (reason.size() > 90) reason = reason.left(89) + QChar(0x2026);
+    setPhase(Failed, reason); m_socket.abort();
     saveHistory();
-    if (!m_shown) m_idle.start();
+    // A shown error stays until the next toggle, so it must outlast the idle shutdown.
+    if (m_shown) m_idle.stop();
+    else m_idle.start();
+    if (!words.trimmed().isEmpty()) copyHeard(words);
 }
-void Controller::pumpInsertion() {
-    if (m_injecting || m_insertionFailed || m_phase == Failed || m_phase == Exiting) return;
-    const auto desired = transcript();
-    if (desired == m_inserted) {
-        if (m_phase == Idle) {
-            m_insertionTimer.stop();
-            if (m_restart) startSession();
-        }
-        return;
-    }
-    if (m_focusId.isEmpty()) { fail("No focused application reported by KWin. Close and retry."); return; }
-    const auto edit = replacementEdit(m_inserted, desired);
-    // The user opted into speculative replacement: cursor/focus edits can interfere.
-    // Coalesce updates while a paste is in flight, never overlap key sequences.
-    QStringList keys;
-    for (int i = 0; i < edit.backspaces; ++i) keys << "14:1" << "14:0";
-    m_pendingText = desired; m_injectionFocus = m_focusId; m_injecting = true;
-    if (edit.suffix.isEmpty()) { injectKeys(keys); return; }
-    m_pendingKeys = keys;
-    runtimeEvent("clipboard.publish", {{"bytes", edit.suffix.toUtf8().size()}});
-    m_clipboard.publish(edit.suffix);
-}
-void Controller::injectKeys(const QStringList &keys) {
-    runtimeEvent("insertion.start", {{"key_events", keys.size()}, {"class", m_focusClass}, {"characters", m_pendingText.size()}});
-    m_keys.start("ydotool", QStringList{"key", "--key-delay", "2"} + keys);
-    m_keyDeadline.start();
+// After a failure: the words go to the clipboard, and no keys are sent.
+void Controller::copyHeard(const QString &text) {
+    // A writer of its own, so that nothing here touches a later session.
+    m_recovery = std::make_unique<ClipboardWriter>();
+    const auto session = m_sessionNumber;
+    connect(m_recovery.get(), &ClipboardWriter::ready, this, [this, session] {
+        runtimeEvent("clipboard.rescued");
+        if (session != m_sessionNumber || m_phase != Failed) return;
+        const bool ended = QStringLiteral(u".!?\u2026").contains(m_status.right(1));
+        m_status += ended ? " Text copied." : ". Text copied.";
+        emit changed();
+    });
+    connect(m_recovery.get(), &ClipboardWriter::failed, this, [](const QString &message) {
+        runtimeEvent("clipboard.rescue_failed", {{"message", message}});
+    });
+    m_recovery->publish(text);
 }
 void Controller::saveHistory() {
     if (!m_started.isValid() || m_sessionId.isEmpty()) return;
@@ -492,14 +612,9 @@ void Controller::saveHistory() {
     QSaveFile file(historyPath() + "/session-" + m_sessionId + ".json");
     if (!file.open(QIODevice::WriteOnly)) { qWarning() << "Cannot save transcript:" << file.errorString(); return; }
     file.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
-    QJsonArray punctuationSpans;
-    for (const auto &span : m_transcript.punctuationSpans())
-        punctuationSpans.append(QJsonObject{{"start", qint64(span.start)}, {"length", qint64(span.length)}, {"enabled", span.enabled}});
     const QJsonObject payload{{"started_at", m_started.toString(Qt::ISODateWithMs)},
         {"ended_at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
-        {"transcript", m_transcript.rawDisplay()}, {"rendered_transcript", transcript()},
-        {"punctuation_enabled", m_punctuationEnabled}, {"punctuation_rules_version", 7},
-        {"punctuation_spans", punctuationSpans},
+        {"transcript", heard()}, {"rendered_transcript", transcript()},
         {"committed", m_transcript.committed},
         {"partial", m_transcript.preview}, {"session", m_sessionId},
         {"status", !m_lastError.isEmpty() ? "error" : m_phase == Idle || m_phase == Exiting ? "closed" : "active"},
@@ -512,8 +627,10 @@ void Controller::beginExit() {
     if (m_phase == Exiting) return;
     m_focusDeadline.stop();
     m_clipboard.cancel();
+    m_recovery.reset();
     runtimeEvent("application.shutdown", {{"session", m_sessionId}});
-    m_shown = false; m_idle.stop(); m_poll.stop(); m_deadline.stop(); m_insertionTimer.stop();
+    m_shown = false; m_idle.stop(); m_poll.stop(); m_deadline.stop(); m_engineDeadline.stop();
+    m_doneTimer.stop(); m_keyDeadline.stop();
     stopAudio(); saveHistory(); setPhase(Exiting, "Closing…"); m_socket.abort();
     if (m_keys.state() != QProcess::NotRunning) m_keys.kill();
     if (m_backend.state() != QProcess::NotRunning) { m_backend.terminate(); m_killTimer.start(); }
@@ -521,7 +638,9 @@ void Controller::beginExit() {
 }
 void Controller::shutdown() {
     m_clipboard.cancel();
+    m_recovery.reset();
     m_phase = Exiting;
+    stopFormatter();
     stopAudio(); m_socket.abort();
     if (m_keys.state() != QProcess::NotRunning) { m_keys.kill(); m_keys.waitForFinished(1000); }
     if (m_backend.state() != QProcess::NotRunning) {

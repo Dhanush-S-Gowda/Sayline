@@ -1,0 +1,178 @@
+name: CI
+
+# Work is pushed to other branches, tested here, and only then merged into main.
+# Branch protection on main should require the check named "required".
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # A missing model or tool fails a test instead of skipping it.
+  SAYLINE_REQUIRE_ALL: "1"
+  MODEL_SHA256: 813966e2b5e5aba261f6f198849a13b815db3c77bf4e389e72aa1e0f35a0d455
+
+jobs:
+  linux:
+    name: Linux build and tests (Fedora 44)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:1b2d221135b763b7e77e6f0b0ff299eb57009791c1f92c944d55b840234eebd8 # fedora:44
+    steps:
+      - name: Install packages
+        run: >
+          dnf install -y --setopt=install_weak_deps=False
+          cmake ninja-build gcc gcc-c++ ccache curl tar gzip zstd findutils diffutils nodejs
+          qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebsockets-devel qt6-qtmultimedia-devel
+          qt6-qtsvg dejavu-sans-fonts
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: model-cache
+          key: model-${{ env.MODEL_SHA256 }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ccache
+          key: ccache-fedora-${{ github.sha }}
+          restore-keys: ccache-fedora-
+      - name: Fetch pinned model and dependencies
+        run: |
+          bash .github/scripts/fetch-model.sh model-cache/SmolLM2-135M-Q8_0.gguf
+          bash .github/scripts/fetch-deps.sh deps
+      - name: Build
+        run: |
+          export CCACHE_DIR="$PWD/ccache" CCACHE_MAXSIZE=500M
+          cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
+          cmake --build build-ci --parallel
+      - name: Test
+        run: |
+          export SAYLINE_LM="$PWD/model-cache/SmolLM2-135M-Q8_0.gguf"
+          ctest --test-dir build-ci --output-on-failure --no-tests=error --parallel "$(nproc)"
+
+  engine:
+    name: Engine (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: model-cache
+          key: model-${{ env.MODEL_SHA256 }}
+          enableCrossOsArchive: true
+      - name: Fetch pinned model and dependencies
+        run: |
+          bash .github/scripts/fetch-model.sh model-cache/SmolLM2-135M-Q8_0.gguf
+          bash .github/scripts/fetch-deps.sh deps
+      - name: Build
+        run: |
+          cmake -S tests/engine -B build-engine -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+            -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
+          cmake --build build-engine --config Release --parallel 4
+      - name: Test
+        run: |
+          export SAYLINE_LM="$PWD/model-cache/SmolLM2-135M-Q8_0.gguf"
+          ctest --test-dir build-engine -C Release --output-on-failure --no-tests=error --parallel 4
+
+  sanitizers:
+    name: AddressSanitizer and UBSan (engine, controller)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:1b2d221135b763b7e77e6f0b0ff299eb57009791c1f92c944d55b840234eebd8 # fedora:44
+    steps:
+      - name: Install packages
+        run: >
+          dnf install -y --setopt=install_weak_deps=False
+          cmake ninja-build gcc gcc-c++ ccache curl tar gzip zstd findutils diffutils nodejs libasan libubsan
+          qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebsockets-devel qt6-qtmultimedia-devel
+          qt6-qtsvg dejavu-sans-fonts
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: model-cache
+          key: model-${{ env.MODEL_SHA256 }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ccache
+          key: ccache-asan-${{ github.sha }}
+          restore-keys: ccache-asan-
+      - name: Fetch pinned model and dependencies
+        run: |
+          bash .github/scripts/fetch-model.sh model-cache/SmolLM2-135M-Q8_0.gguf
+          bash .github/scripts/fetch-deps.sh deps
+      - name: Build
+        run: |
+          export CCACHE_DIR="$PWD/ccache" CCACHE_MAXSIZE=500M
+          flags="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGGML_NATIVE=OFF \
+            -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_EXE_LINKER_FLAGS="$flags" \
+            -DSAYLINE_TEST_TIMEOUT=3600 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
+          cmake --build build-asan --parallel
+      - name: Test
+        env:
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          export SAYLINE_LM="$PWD/model-cache/SmolLM2-135M-Q8_0.gguf"
+          export LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp"
+          ctest --test-dir build-asan --output-on-failure --no-tests=error --parallel "$(nproc)" -L 'engine|controller'
+
+  lint:
+    name: Lint workflow and shell scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lint
+        run: |
+          bash .github/scripts/fetch-linters.sh "$RUNNER_TEMP/linters"
+          export PATH="$RUNNER_TEMP/linters:$PATH"
+          actionlint
+          shellcheck .github/scripts/*.sh tests/*.sh scripts/*.sh
+
+  # The one check branch protection needs. A skipped or cancelled job fails it.
+  required:
+    name: required
+    if: always()
+    needs: [linux, engine, sanitizers, lint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          LINUX: ${{ needs.linux.result }}
+          ENGINE: ${{ needs.engine.result }}
+          SANITIZERS: ${{ needs.sanitizers.result }}
+          LINT: ${{ needs.lint.result }}
+        run: |
+          echo "linux=$LINUX engine=$ENGINE sanitizers=$SANITIZERS lint=$LINT"
+          [[ "$LINUX" == success && "$ENGINE" == success && "$SANITIZERS" == success && "$LINT" == success ]]

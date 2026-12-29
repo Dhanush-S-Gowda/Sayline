@@ -1,324 +1,432 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Window
 
+// The notch: a fixed, transparent surface hanging from the top of the screen.
+// Only the black shape inside it moves. See docs/NOTCH_SPEC.md.
 Window {
     id: root
-    width: 460
-    height: 48
-    minimumWidth: 360
-    minimumHeight: 48
-    maximumHeight: 48
+
+    width: 700
+    // Height is bound below, and only while hidden: never resized when visible.
+    // It fits the limit on the tallest screen, as the next one is not known yet.
     color: "transparent"
     title: "Sayline"
-    visible: previewMode || dictation.shown
-    // A utility/Tool window can follow inactive-app hiding policies. Use an
-    // independent top-level; the KWin bridge supplies skip-taskbar and keep-above.
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-    SystemPalette { id: theme; colorGroup: SystemPalette.Active }
-    readonly property bool darkSurface: theme.window.hslLightness < 0.5
+    visible: !remapping && (wantShown || heightSpring.value > 0.5)
 
-    // Blend the light into the rounded surface; avoid a bright one-pixel seam.
-    Rectangle {
-        x: 2; y: 4; width: parent.width - 4; height: parent.height - 4
-        radius: 15; color: "#16000000"
-    }
-    Rectangle {
-        x: 4; y: 3; width: parent.width - 8; height: parent.height - 4
-        radius: 14; color: "#24000000"
-    }
-    Rectangle {
-        id: body
-        x: 4; y: 1; width: parent.width - 8; height: parent.height - 5
-        radius: 14
-        gradient: Gradient {
-            GradientStop { position: 0; color: Qt.tint(theme.window, Qt.rgba(1, 1, 1, 0.065)) }
-            GradientStop { position: 0.28; color: Qt.tint(theme.window, Qt.rgba(1, 1, 1, 0.025)) }
-            GradientStop { position: 0.55; color: theme.window }
-            GradientStop { position: 1; color: Qt.darker(theme.window, 1.06) }
-        }
-        border.width: 1
-        border.color: root.darkSurface
-            ? Qt.tint(theme.window, Qt.rgba(1, 1, 1, 0.08))
-            : Qt.darker(theme.window, 1.12)
-        MouseArea {
-            id: dragArea
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.SizeAllCursor
-            onPressed: root.startSystemMove()
-            Accessible.name: "Move dictation window"
-        }
+    readonly property var model: previewMode ? demo.item : dictation
+    readonly property string stage: model ? model.stage : "hidden"
+    readonly property bool wantShown: stage !== "hidden"
+    readonly property bool hasText: model ? (model.formatted !== "" || model.pending !== "") : false
+    readonly property bool openWanted: hasText && (stage === "listening" || stage === "finishing")
+    readonly property string view: !wantShown ? "hidden" : (openWanted ? "open" : "notch")
+    readonly property rect inputRect: heldRect
 
-        Row {
-            width: 59
-            height: 26
-            anchors.left: parent.left
-            anchors.leftMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 3
-            Repeater {
-                model: 11
-                Rectangle {
-                    required property int index
-                    width: 2.5
-                    height: 3 + (previewMode ? 0.55 : dictation.level) * (6 + 18 * Math.abs(Math.sin(index * 1.3 + waveform.phase)))
-                    radius: 1.25
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: theme.highlight
-                    Behavior on height { NumberAnimation { duration: 85 } }
+    // Geometry
+    readonly property int notchWidth: 210
+    readonly property int notchHeight: 34
+    readonly property int openWidth: Math.min(620, width - 44)
+    readonly property int headerHeight: 34
+    readonly property int sidePadding: 24
+    readonly property int bottomPadding: 18
+    // Half of the screen it is on now.
+    readonly property int maximumShapeHeight: Math.floor(Screen.height * 0.5)
+    readonly property int maximumHeight: Math.min(maximumShapeHeight, height - 8)
+    readonly property real centre: width / 2
+    // Whole pixels (an even width keeps both sides on the grid), so edges stay crisp.
+    readonly property int shownWidth: 2 * Math.round(Math.max(0, Math.min(widthSpring.value, width - 30)) / 2)
+    readonly property int shownHeight: Math.round(Math.max(0, Math.min(heightSpring.value, maximumHeight)))
+    readonly property real bodyLeft: centre - shownWidth / 2
+    readonly property real openness: opennessFor(shownWidth)
+
+    // What is on screen. It freezes while the window leaves, so nothing blanks mid-animation.
+    property string shownStage: "preparing"
+    property string shownStatus: ""
+    property string shownHeard: ""
+    property string shownFormatted: ""
+    property string shownPending: ""
+    property int shownElapsed: 0
+
+    property bool shapeOpen: false     // follows openWanted, after the text has faded out
+    property bool expanding: false     // the notch is still unfolding into the panel
+    property real bodyAlpha: 0
+    property int textHeightHeld: 0     // grows at once, shrinks only once it has settled
+    property rect heldRect: Qt.rect(0, 0, 0, 0)
+    property bool remapping: false     // off screen for a moment, between two sessions
+    property string previousStage: "hidden"
+
+    readonly property var snapshot: model ? [model.stage, model.status, model.heard, model.formatted,
+                                             model.pending, model.elapsed] : null
+    function sync() {
+        if (!model || model.stage === "hidden")
+            return
+        shownStage = model.stage
+        shownStatus = model.status
+        if (model.stage === "preparing") {
+            shownHeard = ""; shownFormatted = ""; shownPending = ""
+            transcript.reset()
+        } else if (openWanted) {
+            shownHeard = model.heard
+            shownFormatted = model.formatted
+            shownPending = model.pending
+        }
+        shownElapsed = model.elapsed
+    }
+    onSnapshotChanged: sync()
+    // A surface is placed when it is mapped. A session that starts while the last
+    // one is still on screen maps a new one, on the monitor now in use.
+    onStageChanged: {
+        const started = stage !== previousStage
+            && (stage === "preparing" || (previousStage === "done" && stage === "error"))
+        // Not `visible`: it may already have followed this very change.
+        const onScreen = previousStage !== "hidden" || heightSpring.value > 0.5
+        previousStage = stage
+        if (started && onScreen && !previewMode)
+            remap()
+    }
+    function remap() {
+        remapping = true
+        closeDelay.stop()
+        fadeIn.stop()
+        fadeOut.stop()
+        bodyAlpha = 0
+        shapeOpen = false
+        expanding = false
+        textHeightHeld = 0
+        widthSpring.value = 150
+        widthSpring.velocity = 0
+        heightSpring.value = 0         // slides out of the top edge again
+        heightSpring.velocity = 0
+        Qt.callLater(endRemap)
+    }
+    function endRemap() { remapping = false }
+    onOpenWantedChanged: {
+        if (openWanted) {
+            closeDelay.stop()
+            fadeOut.stop()
+            const unfolding = !shapeOpen
+            if (unfolding)
+                transcript.reset()
+            sync()
+            if (unfolding) {
+                textHeightHeld = wantedTextHeight
+                expanding = true
+                shapeOpen = true
+            }
+            fadeIn.restart()
+        } else {
+            fadeIn.stop()
+            fadeOut.restart()
+            closeDelay.restart()
+        }
+    }
+    onWantShownChanged: {
+        if (wantShown && (!visible || heightSpring.value <= 0.5)) {
+            widthSpring.value = 150     // a new session unfolds from a narrower notch
+            widthSpring.velocity = 0
+        }
+    }
+
+    Timer {
+        id: closeDelay
+        interval: 80
+        onTriggered: {
+            root.shapeOpen = false
+            root.expanding = false
+            root.textHeightHeld = 0
+        }
+    }
+    SequentialAnimation {
+        id: fadeIn
+        PauseAnimation { duration: 90 }
+        NumberAnimation { target: root; property: "bodyAlpha"; to: 1; duration: 220; easing.type: Easing.OutCubic }
+    }
+    NumberAnimation { id: fadeOut; target: root; property: "bodyAlpha"; to: 0; duration: 80 }
+
+    // Sizes the shape is heading for
+    readonly property bool statusShown: shownStage !== "listening"
+    readonly property real statusMaximum: 402
+    readonly property bool statusWraps: statusMetrics.advanceWidth > statusMaximum
+    readonly property int statusWidth: Math.ceil(Math.min(statusMetrics.advanceWidth + 2, statusMaximum))
+    readonly property int notchTargetWidth: statusShown && shownStatus !== ""
+        ? Math.max(notchWidth, Math.min(460, statusWidth + 58)) : notchWidth
+    readonly property int notchTargetHeight: statusShown && shownStage !== "finishing" && statusWraps
+        ? 54 : notchHeight
+    readonly property int wantedTextHeight: Math.ceil(transcript.visibleTextHeight)
+    onWantedTextHeightChanged: holdText()
+    function holdText() {
+        if (!openWanted)
+            return
+        if (wantedTextHeight >= textHeightHeld) {
+            shrinkDelay.stop()
+            textHeightHeld = wantedTextHeight
+        } else {
+            shrinkDelay.restart()
+        }
+    }
+    onShownFormattedChanged: holdText()
+    onShownPendingChanged: holdText()
+    Timer {
+        id: shrinkDelay
+        interval: 350
+        onTriggered: if (root.openWanted) root.textHeightHeld = root.wantedTextHeight
+    }
+    readonly property int openTargetHeight: Math.min(maximumHeight,
+        headerHeight + transcript.heardHeight + textHeightHeld + bottomPadding)
+    // Leaving from a wider or taller shape goes through the notch first.
+    readonly property bool stillLarge: heightSpring.value > 40 || widthSpring.value > notchTargetWidth + 24
+    readonly property int targetWidth: shapeOpen ? openWidth
+        : wantShown ? notchTargetWidth
+        : (stillLarge ? notchWidth : 170)
+    readonly property int targetHeight: shapeOpen ? openTargetHeight
+        : wantShown ? notchTargetHeight
+        : (stillLarge ? notchHeight : 0)
+
+    Spring {
+        id: widthSpring
+        value: 150
+        target: root.targetWidth
+        response: root.shapeOpen ? 0.42 : 0.32
+        damping: root.shapeOpen ? 0.8 : 1
+    }
+    Spring {
+        id: heightSpring
+        target: root.targetHeight
+        // Unfolding overshoots a hair, a new line is quick and soft, closing never bounces.
+        response: root.expanding ? 0.42 : (root.shapeOpen ? 0.3 : (root.wantShown ? 0.32 : 0.28))
+        damping: root.expanding ? 0.8 : (root.shapeOpen ? 0.95 : 1)
+        onMovingChanged: {
+            if (!moving) {
+                root.expanding = false
+                if (!root.wantShown && value === 0) {
+                    widthSpring.value = widthSpring.target   // nothing moves while hidden
+                    widthSpring.velocity = 0
                 }
+                root.settleInput()
             }
         }
-        QtObject { id: waveform; property real phase: 0 }
-        Timer {
-            interval: 90
-            repeat: true
-            running: root.visible && (previewMode || dictation.level > 0.01)
-            onTriggered: waveform.phase += 0.4
+    }
+
+    // The click mask: the union of start and target while moving, then the target.
+    readonly property rect targetRect: {
+        if (targetHeight <= 0)
+            return Qt.rect(0, 0, 0, 0)
+        const ear = earFor(targetWidth)
+        const left = Math.floor(centre - targetWidth / 2 - ear)
+        return Qt.rect(left, 0, Math.ceil(centre + targetWidth / 2 + ear) - left, targetHeight)
+    }
+    function opennessFor(bodyWidth) {
+        return Math.max(0, Math.min(1, (bodyWidth - notchWidth) / (openWidth - notchWidth)))
+    }
+    function earFor(bodyWidth) { return 8 + 6 * opennessFor(bodyWidth) }
+    function settleInput() {
+        if (!heightSpring.moving && !widthSpring.moving)
+            heldRect = targetRect
+    }
+    onTargetRectChanged: {
+        const a = heldRect, b = targetRect
+        if (a.width <= 0) {
+            heldRect = b
+        } else if (b.width > 0) {
+            const x = Math.min(a.x, b.x)
+            heldRect = Qt.rect(x, 0, Math.max(a.x + a.width, b.x + b.width) - x,
+                               Math.max(a.height, b.height))
         }
+        Qt.callLater(settleInput)
+    }
+    Connections {
+        target: widthSpring
+        function onMovingChanged() { if (!widthSpring.moving) root.settleInput() }
+    }
+
+    Loader {
+        id: demo
+        active: previewMode
+        sourceComponent: DemoModel {}
+    }
+    Binding {
+        target: root
+        property: "height"
+        value: Math.floor(root.tallestScreen() * 0.5) + 8
+        when: !root.visible
+        restoreMode: Binding.RestoreNone
+    }
+    Component.onCompleted: sync()
+
+    function tallestScreen() {
+        let tallest = Screen.height
+        const screens = Qt.application.screens
+        for (let i = 0; i < screens.length; ++i)
+            tallest = Math.max(tallest, screens[i].height)
+        return tallest
+    }
+
+    function clock(seconds) {
+        const s = seconds % 60
+        return Math.floor(seconds / 60) + ":" + (s < 10 ? "0" : "") + s
+    }
+
+    NotchShape {
+        objectName: "notchShape"
+        x: root.bodyLeft - ear
+        bodyWidth: root.shownWidth
+        bodyHeight: root.shownHeight
+        earRadius: root.earFor(root.shownWidth)
+        cornerRadius: 14 + 12 * root.openness
+    }
+
+    // Transcript: fixed in surface coordinates, revealed by the growing shape.
+    Item {
+        id: bodyClip
+        x: Math.round(root.bodyLeft) + 8
+        y: root.headerHeight
+        width: Math.max(0, Math.round(root.shownWidth) - 16)
+        height: Math.max(0, root.shownHeight - y - 7)
+        clip: true
+        // Also held back until the shape is nearly wide enough, so no word is sliced.
+        opacity: root.bodyAlpha * Math.max(0, Math.min(1, (root.openness - 0.78) / 0.18))
+        visible: opacity > 0
+
+        TranscriptView {
+            id: transcript
+            x: Math.round(root.centre - width / 2) - bodyClip.x
+            y: 2
+            width: root.openWidth - 2 * root.sidePadding
+            heard: root.shownHeard
+            formatted: root.shownFormatted
+            pending: root.shownPending
+            maximumTextHeight: root.maximumHeight - root.headerHeight - heardHeight - root.bottomPadding
+            smoothScroll: root.bodyAlpha > 0
+        }
+        // Soft lower edge while the shape is still catching up with a new line.
         Rectangle {
-            x: 82; width: 1; height: 22
-            anchors.verticalCenter: parent.verticalCenter
-            color: Qt.alpha(theme.windowText, 0.16)
+            width: parent.width
+            height: 16
+            y: parent.height - height
+            opacity: Math.max(0, Math.min(1, (root.openTargetHeight - root.shownHeight - 2) / 14))
+            visible: root.shapeOpen && opacity > 0
+            gradient: Gradient {
+                GradientStop { position: 0; color: "#00050506" }
+                GradientStop { position: 1; color: "#ff050506" }
+            }
         }
-        Label {
-            objectName: "transcriptLabel"
-            x: 95
-            width: parent.width - x - 80
-            anchors.verticalCenter: parent.verticalCenter
-            font: Qt.application.font
-            color: theme.windowText
-            text: punctuationToggle.hovered && !previewMode
-                ? (dictation.punctuationEnabled ? "Spoken punctuation on" : "Spoken punctuation off")
-                : (previewMode ? "I'm in the middle of speaking…"
-                    : (dictation.transcript || dictation.status).replace(/[\r\n\u2028\u2029]+/g, " "))
+    }
+
+    // Header: what the notch shows. Its ends stay pinned to the shape's edges.
+    Item {
+        id: header
+        x: root.bodyLeft
+        width: root.shownWidth
+        height: Math.min(root.shownHeight, root.notchTargetHeight)
+        clip: true
+        opacity: Math.max(0, Math.min(1, (root.shownHeight - 18) / 14))
+
+        readonly property real middle: root.notchTargetHeight / 2
+        // Ends sit at the notch inset when closed and line up with the text when open.
+        readonly property real inset: Math.round(16 + (root.sidePadding - 16) * root.openness)
+        readonly property bool listening: root.shownStage === "listening"
+        readonly property bool finishing: root.shownStage === "finishing"
+        readonly property bool pinnedLeft: finishing && root.shapeOpen && root.openWanted
+        readonly property real groupLeft: pinnedLeft ? inset
+            : Math.round((width - 18 - 8 - root.statusWidth) / 2)
+        readonly property real timeLeft: width - inset - timeText.width
+
+        TextMetrics {
+            id: statusMetrics
+            text: root.shownStatus
+            font: statusText.font
+        }
+
+        Item {
+            id: indicator
+            x: header.listening ? header.inset : header.groupLeft
+            y: Math.round(header.middle - height / 2)
+            width: header.listening ? waveform.implicitWidth : 18
+            height: 18
+
+            Waveform {
+                id: waveform
+                anchors.verticalCenter: parent.verticalCenter
+                visible: header.listening
+                active: header.listening && root.visible
+                level: root.model && header.listening ? root.model.level : 0
+            }
+            BusyDots {
+                visible: root.shownStage === "preparing" || header.finishing
+                running: visible && root.visible && root.wantShown
+            }
+            CheckMark {
+                visible: root.shownStage === "done"
+                active: root.stage === "done" || (root.stage === "hidden" && root.shownStage === "done")
+            }
+            WarningGlyph {
+                visible: root.shownStage === "error"
+            }
+        }
+
+        Text {
+            id: statusText
+            objectName: "statusText"
+            visible: root.statusShown
+            x: header.groupLeft + 26
+            y: Math.round(header.middle - height / 2)
+            width: header.pinnedLeft ? Math.max(0, timeText.x - x - 12) : root.statusWidth
+            text: root.shownStatus
             textFormat: Text.PlainText
-            wrapMode: Text.NoWrap
-            maximumLineCount: 1
-            elide: Text.ElideLeft
+            wrapMode: Text.Wrap
+            maximumLineCount: header.finishing ? 1 : 2
+            elide: Text.ElideRight
+            color: "#e6ffffff"
+            font.family: Qt.application.font.family
+            font.pixelSize: 13
+            font.weight: Font.Medium
             Accessible.name: text
         }
-        ToolButton {
-            id: punctuationToggle
-            width: 32; height: 32
-            anchors.right: parent.right
-            anchors.rightMargin: 40
-            anchors.verticalCenter: parent.verticalCenter
-            objectName: "punctuationToggle"
-            icon.source: "qrc:/qml/icons/punctuation.svg"
-            icon.width: 20
-            icon.height: 20
-            icon.color: checked ? theme.highlightedText : theme.windowText
-            background: Rectangle {
-                radius: 8
-                color: punctuationToggle.checked ? theme.highlight
-                    : Qt.alpha(theme.windowText, punctuationToggle.hovered ? 0.14 : 0.06)
-                border.width: 1
-                border.color: punctuationToggle.checked ? theme.highlight : Qt.alpha(theme.windowText, 0.16)
-            }
-            checkable: true
-            checked: !previewMode && dictation.punctuationEnabled
-            focusPolicy: Qt.NoFocus
-            hoverEnabled: true
-            enabled: !previewMode
-            onClicked: dictation.setPunctuationEnabled(checked)
-            Accessible.name: "Spoken punctuation"
+        NumberAnimation {
+            id: statusFade
+            target: statusText; property: "opacity"; from: 0; to: 1
+            duration: 220; easing.type: Easing.OutCubic
         }
-        ToolButton {
-            id: commandHelp
-            objectName: "commandHelp"
-            width: 28; height: 32
-            anchors.right: parent.right
-            anchors.rightMargin: 8
-            anchors.verticalCenter: parent.verticalCenter
-            text: "?"
-            font.bold: true
-            focusPolicy: Qt.NoFocus
-            hoverEnabled: true
-            Accessible.name: "Spoken command reference"
+        Connections {
+            target: root
+            function onShownStageChanged() { statusFade.restart() }
         }
-        ProgressBar {
-            x: 95; y: parent.height - 6
-            width: parent.width - x - 80
-            height: 2
-            visible: !previewMode && dictation.busy
-            indeterminate: visible
-            Accessible.name: "Preparing dictation"
-        }
-    }
-    Window {
-        id: commandGuide
-        objectName: "commandGuide"
-        transientParent: root
-        flags: Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-        property bool opened: false
-        visible: root.visible && opened
-        screen: root.screen
-        width: Math.min(700, root.screen.width - 24)
-        height: Math.min(guideContent.implicitHeight + 24, 560,
-                         Math.max(root.y - root.screen.virtualY - 8,
-                                  root.screen.virtualY + root.screen.height - root.y - root.height - 8))
-        x: Math.max(root.screen.virtualX + 8,
-                    Math.min(root.x + root.width - width, root.screen.virtualX + root.screen.width - width - 8))
-        y: root.y >= height + root.screen.virtualY + 8 ? root.y - height - 4 : root.y + root.height + 4
-        color: theme.window
-        HoverHandler { id: guideHover }
-        ScrollView {
-            id: guideScroll
-            anchors.fill: parent
-            anchors.margins: 12
-            clip: true
-            contentWidth: availableWidth
-            Column {
-                id: guideContent
-                width: guideScroll.availableWidth
-                spacing: 8
-                Label {
-                    text: "Spoken commands"
-                    font.bold: true
-                    color: theme.windowText
-                }
-                Label {
-                    width: parent.width
-                    text: "Requires punctuation on · Say “literal” before a command to keep its words."
-                    wrapMode: Text.WordWrap
-                    color: Qt.alpha(theme.windowText, 0.75)
-                }
-                Row {
-                    width: parent.width
-                    spacing: 10
-                    Repeater {
-                        model: [
-                            [
-                                ["Say", "Output"],
-                                ["comma", ","], ["full stop", "."],
-                                ["question mark", "?"], ["exclamation mark", "!"],
-                                ["colon / semicolon", ": / ;"],
-                                ["hyphen / em dash", "- joins / — spaced"],
-                                ["ellipsis / apostrophe", "… / '"],
-                                ["open / close quote", "\""],
-                                ["open / close parenthesis", "( / )"],
-                                ["open / close bracket", "[ / ]"],
-                                ["forward slash / backslash", "/ / \\"],
-                                ["underscore / at sign", "_ / @"],
-                                ["hash sign / percent sign", "# / %"],
-                                ["ampersand", "& (spaced)"]
-                            ],
-                            [
-                                ["Say", "Output"],
-                                ["space", "One space"],
-                                ["backspace", "Delete one character"],
-                                ["new line / next line", "Line break"],
-                                ["new / next paragraph", "Blank line"],
-                                ["zero … nine", "0 … 9"],
-                                ["point + digit", "Decimal: 0.2"],
-                                ["caps lock on", "UPPERCASE"],
-                                ["caps lock off / of", "Normal casing"],
-                                ["start key point(s)", "Start - item"],
-                                ["next point", "Next - item"],
-                                ["stop key point / keypoint", "End list; new line"],
-                                ["literal comma", "comma (example)"]
-                            ]
-                        ]
-                        delegate: Column {
-                            required property var modelData
-                            width: (guideContent.width - 10) / 2
-                            Repeater {
-                                model: parent.modelData
-                                delegate: Rectangle {
-                                    id: commandRow
-                                    required property var modelData
-                                    required property int index
-                                    width: parent.width
-                                    height: Math.max(phraseLabel.implicitHeight, outputLabel.implicitHeight) + 12
-                                    color: Qt.alpha(theme.windowText, index === 0 ? 0.12 : (index % 2 ? 0.035 : 0.065))
-                                    Row {
-                                        anchors.fill: parent
-                                        anchors.margins: 6
-                                        spacing: 10
-                                        Label {
-                                            id: phraseLabel
-                                            width: (commandRow.width - 22) * 0.57
-                                            text: commandRow.modelData[0]
-                                            textFormat: Text.PlainText
-                                            wrapMode: Text.WordWrap
-                                            font.pointSize: Math.max(9, Qt.application.font.pointSize - 1)
-                                            font.bold: commandRow.index === 0
-                                            color: theme.windowText
-                                        }
-                                        Label {
-                                            id: outputLabel
-                                            width: (commandRow.width - 22) * 0.43
-                                            text: commandRow.modelData[1]
-                                            textFormat: Text.PlainText
-                                            wrapMode: Text.WordWrap
-                                            font.pointSize: phraseLabel.font.pointSize
-                                            font.bold: commandRow.index === 0
-                                            color: theme.windowText
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Label {
-                    width: parent.width
-                    text: "Only “start key point” enables lists; “stop key point” ends them. Sentence and line starts are capitalized. Joined spellings work too."
-                    wrapMode: Text.WordWrap
-                    color: Qt.alpha(theme.windowText, 0.75)
-                }
-                Label {
-                    width: parent.width
-                    text: "v" + Qt.application.version
-                    visible: Qt.application.version.length > 0
-                    horizontalAlignment: Text.AlignRight
-                    color: Qt.alpha(theme.windowText, 0.6)
-                }
+
+        Text {
+            id: timeText
+            x: header.timeLeft
+            y: Math.round(header.middle - height / 2)
+            width: Math.ceil(timeMetrics.advanceWidth)
+            visible: header.listening || (header.finishing && root.shapeOpen)
+            text: root.clock(root.shownElapsed)
+            horizontalAlignment: Text.AlignRight
+            color: "#8cffffff"
+            font.family: Qt.application.font.family
+            font.pixelSize: 13
+            font.weight: Font.Medium
+            font.features: ({ "tnum": 1 })
+            TextMetrics {
+                id: timeMetrics
+                font: timeText.font
+                text: root.shownElapsed >= 600 ? "00:00" : "0:00"
             }
         }
-    }
-    Timer {
-        id: showGuide
-        interval: 2000
-        onTriggered: {
-            if (root.visible && commandHelp.hovered) commandGuide.opened = true
+
+        StopButton {
+            id: stopButton
+            objectName: "stopButton"
+            x: header.timeLeft - width - 10
+            y: Math.round(header.middle - height / 2)
+            readonly property bool wanted: root.openWanted && root.stage === "listening"
+            opacity: wanted ? root.bodyAlpha : 0
+            visible: opacity > 0
+            enabled: wanted
+            onClicked: previewMode ? root.model.finish() : root.model.Toggle()
         }
     }
-    Timer {
-        id: hideGuide
-        interval: 250
-        onTriggered: commandGuide.opened = false
-    }
-    onVisibleChanged: {
-        if (!visible) {
-            showGuide.stop()
-            hideGuide.stop()
-            commandGuide.opened = false
-        }
-    }
-    Connections {
-        target: commandHelp
-        function onHoveredChanged() {
-            if (commandHelp.hovered) {
-                hideGuide.stop()
-                if (!commandGuide.opened) showGuide.restart()
-            } else {
-                showGuide.stop()
-                if (commandGuide.opened) hideGuide.restart()
-            }
-        }
-    }
-    Connections {
-        target: guideHover
-        function onHoveredChanged() {
-            if (guideHover.hovered) hideGuide.stop()
-            else if (!commandHelp.hovered && commandGuide.opened) hideGuide.restart()
-        }
-    }
+
     onClosing: function(close) {
-        if (!previewMode && dictation.shown) {
+        if (!previewMode && dictation.stage !== "hidden") {
             close.accepted = false
             dictation.Toggle()
         }

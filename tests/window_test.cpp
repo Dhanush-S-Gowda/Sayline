@@ -1,0 +1,769 @@
+// qml/Main.qml against docs/NOTCH_SPEC.md ("What the user sees", "Window"),
+// offscreen with a fake `dictation`. The screen size comes from the platform, so
+// the same tests run on two screen heights (see CMakeLists.txt).
+#include <QtTest>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQmlNetworkAccessManagerFactory>
+#include <QNetworkAccessManager>
+#include <QQuickImageProvider>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QScreen>
+#include <QTextDocumentFragment>
+#include "common/sandbox.h"
+
+// --- nothing may be loaded because of transcript text -------------------
+static QStringList g_loads;
+static QStringList g_warnings;
+class NoNetwork : public QNetworkAccessManager {
+    using QNetworkAccessManager::QNetworkAccessManager;
+    QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *data) override {
+        g_loads << request.url().toString();
+        QNetworkRequest nowhere(QUrl("data:,"));
+        return QNetworkAccessManager::createRequest(op, nowhere, data);
+    }
+};
+struct NoNetworkFactory : QQmlNetworkAccessManagerFactory {
+    QNetworkAccessManager *create(QObject *parent) override { return new NoNetwork(parent); }
+};
+struct SpyImages : QQuickImageProvider {
+    SpyImages() : QQuickImageProvider(Image) {}
+    QImage requestImage(const QString &id, QSize *, const QSize &) override {
+        g_loads << "image://leak/" + id;
+        return QImage(1, 1, QImage::Format_ARGB32);
+    }
+};
+
+class Model : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString stage READ stage NOTIFY changed)
+    Q_PROPERTY(QString status READ status NOTIFY changed)
+    Q_PROPERTY(QString heard READ heard NOTIFY changed)
+    Q_PROPERTY(QString formatted READ formatted NOTIFY changed)
+    Q_PROPERTY(QString pending READ pending NOTIFY changed)
+    Q_PROPERTY(double level READ level NOTIFY changed)
+    Q_PROPERTY(int elapsed READ elapsed NOTIFY changed)
+public:
+    QString stage() const { ++reads; return s; }
+    QString status() const { ++reads; return st; }
+    QString heard() const { ++reads; return h; }
+    QString formatted() const { ++reads; return f; }
+    QString pending() const { ++reads; return p; }
+    double level() const { ++reads; return 0.3; }
+    int elapsed() const { ++reads; return 3; }
+    Q_INVOKABLE void Toggle() { ++toggles; }
+    void set(const QString &stage_, const QString &formatted_ = {}, const QString &pending_ = {}, const QString &status_ = {}) {
+        s = stage_; f = formatted_; p = pending_; h = formatted_ + ' ' + pending_; st = status_;
+        emit changed();
+    }
+    mutable int reads = 0;
+    int toggles = 0;
+    QString s = "hidden", st, h, f, p;
+signals:
+    void changed();
+};
+
+// `n` numbered lines, each short enough never to wrap.
+static QString lines(int n) {
+    QStringList out;
+    for (int i = 1; i <= n; ++i) out << QString("line %1 of the dictation").arg(i);
+    return out.join('\n');
+}
+
+// Would the user see this item at all?
+static bool shown(const QQuickItem *item) {
+    if (!item || !item->isVisible() || item->width() <= 0 || item->height() <= 0) return false;
+    double opacity = 1;
+    QRectF area = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+    for (const QQuickItem *i = item; i; i = i->parentItem()) {
+        opacity *= i->opacity();
+        if (i != item && i->clip()) area &= i->mapRectToScene(QRectF(0, 0, i->width(), i->height()));
+    }
+    return opacity > 0.05 && area.width() > 0.5 && area.height() > 0.5;
+}
+
+struct Window {
+    Model model;
+    std::unique_ptr<QQmlApplicationEngine> engine;
+    NoNetworkFactory factory;
+    QQuickWindow *window = nullptr;
+    QQuickItem *shape = nullptr, *view = nullptr, *text = nullptr, *bar = nullptr, *stop = nullptr;
+    QSize surface;
+    QPoint position;
+    bool surfaceChanged = false;
+    double tallest = 0;
+    QList<double> heights;  // every height the shape ever had, in order
+
+    explicit Window(bool preview = false) {
+        engine = std::make_unique<QQmlApplicationEngine>();
+        engine->setNetworkAccessManagerFactory(&factory);
+        engine->addImageProvider("leak", new SpyImages);
+        QObject::connect(engine.get(), &QQmlEngine::warnings, engine.get(), [](const QList<QQmlError> &w) {
+            for (const auto &e : w) g_warnings << e.toString();
+        });
+        engine->rootContext()->setContextProperty("dictation", &model);
+        engine->rootContext()->setContextProperty("previewMode", preview);
+        engine->load(QUrl::fromLocalFile(SAYLINE_SOURCE_DIR "/qml/Main.qml"));
+        if (engine->rootObjects().isEmpty()) return;
+        window = qobject_cast<QQuickWindow *>(engine->rootObjects().first());
+        if (!window) return;
+        shape = find("notchShape"); view = find("transcriptView"); text = find("finalText");
+        bar = find("scrollBar"); stop = find("stopButton");
+        QTest::qWait(20);
+        surface = window->size();
+        position = window->position();
+        const auto resized = [this] { if (window->size() != surface) surfaceChanged = true; };
+        const auto moved = [this] { if (window->isVisible() && window->position() != position) surfaceChanged = true; };
+        QObject::connect(window, &QWindow::widthChanged, window, resized);
+        QObject::connect(window, &QWindow::heightChanged, window, resized);
+        QObject::connect(window, &QWindow::xChanged, window, moved);
+        QObject::connect(window, &QWindow::yChanged, window, moved);
+        if (shape) QObject::connect(shape, &QQuickItem::heightChanged, window, [this] {
+            heights << shape->height();
+            tallest = std::max(tallest, shape->height());
+        });
+    }
+    ~Window() { engine.reset(); }
+    QQuickItem *find(const char *name) const {
+        std::function<QQuickItem *(QQuickItem *)> walk = [&](QQuickItem *item) -> QQuickItem * {
+            if (item->objectName() == name) return item;
+            for (auto *child : item->childItems()) if (auto *found = walk(child)) return found;
+            return nullptr;
+        };
+        return walk(window->contentItem());
+    }
+    bool complete() const { return window && shape && view && text && bar && stop; }
+    QString viewName() const { return window->property("view").toString(); }
+    QRectF inputRect() const { return window->property("inputRect").toRectF(); }
+    int maximum() const { return window->property("maximumShapeHeight").toInt(); }
+    static QRectF rect(QQuickItem *i) { return i->mapRectToScene(QRectF(0, 0, i->width(), i->height())); }
+    QRectF shapeRect() const { return rect(shape); }
+    double contentY() const { return view->property("contentY").toDouble(); }
+    double contentHeight() const { return view->property("contentHeight").toDouble(); }
+    double bottomGap() const { return contentHeight() - contentY() - view->height(); }  // hidden below
+    bool barShown() const { return bar->isVisible() && bar->opacity() > 0.05; }
+    bool overflowing() const { return contentHeight() > view->height() + 0.5; }
+    // Wait until nothing on screen has moved for a while.
+    bool settle(int quiet = 450, int limit = 7000) const {
+        QElapsedTimer total, still;
+        total.start(); still.start();
+        QList<double> last;
+        while (total.elapsed() < limit) {
+            QTest::qWait(16);
+            const QList<double> now{shape->width(), shape->height(), contentY(), view->height(), double(window->isVisible())};
+            if (now != last) { last = now; still.restart(); }
+            else if (still.elapsed() >= quiet) return true;
+        }
+        return false;
+    }
+    void listen(const QString &formatted, const QString &pending = {}) { model.set("listening", formatted, pending); }
+    void wheel(int angle) {
+        const auto at = rect(view).center();
+        QWheelEvent e(at, window->mapToGlobal(at), QPoint(), QPoint(0, angle), Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(window, &e);
+        QTest::qWait(20);
+    }
+};
+
+class WindowTest : public QObject {
+    Q_OBJECT
+#define OPEN(w) Window w; QVERIFY2((w).complete(), "Main.qml lacks notchShape, transcriptView, finalText, scrollBar or stopButton")
+private slots:
+    void init() { g_loads.clear(); g_warnings.clear(); }
+    void cleanup() { QVERIFY2(g_warnings.isEmpty(), qPrintable(g_warnings.join('\n'))); }
+
+    void staysOnTopAndNeverTakesFocus() {
+        OPEN(w);
+        const auto flags = w.window->flags();
+        QVERIFY(flags.testFlag(Qt::WindowDoesNotAcceptFocus));
+        QVERIFY(flags.testFlag(Qt::WindowStaysOnTopHint));
+        QVERIFY(flags.testFlag(Qt::FramelessWindowHint));
+        QCOMPARE(w.window->color().alpha(), 0);
+        QCOMPARE(w.stop->property("focusPolicy").toInt(), int(Qt::NoFocus));
+    }
+    void namedItemsExistAndRemovedOnesDoNot() {
+        OPEN(w);
+        for (const auto *name : {"heardText", "statusText"}) QVERIFY2(w.find(name), name);
+        for (const auto *name : {"punctuationToggle", "commandHelp", "commandGuide"}) {
+            QVERIFY2(!w.find(name), name);
+            QVERIFY2(!w.window->findChild<QObject *>(name), name);
+        }
+        QVERIFY(w.window->findChildren<QQuickWindow *>().isEmpty());
+    }
+    void limitIsHalfTheScreenAndTheSurfaceNoTallerThanNeeded() {
+        OPEN(w);
+        const double screen = w.window->screen()->geometry().height();
+        QVERIFY2(std::abs(w.maximum() - screen * 0.5) < 1.0,
+                 qPrintable(QString("maximumShapeHeight %1 on a %2 px screen").arg(w.maximum()).arg(screen)));
+        QVERIFY(w.window->height() >= w.maximum());
+        // The surface may be sized for the tallest monitor, not beyond.
+        double tallest = 0;
+        for (auto *s : QGuiApplication::screens()) tallest = std::max(tallest, double(s->geometry().height()));
+        QVERIFY2(w.window->height() <= tallest * 0.5 + 32, qPrintable(QString::number(w.window->height())));
+        QVERIFY(w.window->width() <= w.window->screen()->geometry().width());
+    }
+    void viewFollowsTheStage() {
+        OPEN(w);
+        QCOMPARE(w.viewName(), QString("hidden"));
+        QVERIFY(!w.window->isVisible());
+        w.model.set("preparing", {}, {}, "Loading Nemotron…");
+        QCOMPARE(w.viewName(), QString("notch"));
+        QVERIFY(w.window->isVisible());
+        QVERIFY(w.settle());
+        QVERIFY(w.shape->height() >= 24 && w.shape->height() <= 60);
+        w.model.set("listening");  // nothing said yet: still only the notch
+        QCOMPARE(w.viewName(), QString("notch"));
+        QVERIFY(w.settle());
+        QVERIFY(w.shape->height() <= 60);
+        w.listen({}, "first");  // undecided words open it too
+        QCOMPARE(w.viewName(), QString("open"));
+        w.listen("First words.");
+        QCOMPARE(w.viewName(), QString("open"));
+        QVERIFY(w.settle());
+        QVERIFY(w.shape->height() > 70);
+        const double open = w.shape->height();
+        w.model.set("finishing", "First words.", {}, "Finishing…");
+        QCOMPARE(w.viewName(), QString("open"));
+        w.model.set("done", "First words.", {}, "Pasted");  // text remains, but the panel closes
+        QCOMPARE(w.viewName(), QString("notch"));
+        QVERIFY(w.settle());
+        QVERIFY2(w.shape->height() <= 60 && w.shape->height() < open, qPrintable(QString::number(w.shape->height())));
+        QVERIFY(w.window->isVisible());
+        w.model.set("error", {}, {}, "Speech server disconnected.");
+        QCOMPARE(w.viewName(), QString("notch"));
+        w.model.set("preparing", "left over text", {}, "Loading…");
+        QCOMPARE(w.viewName(), QString("notch"));
+    }
+    void closingShrinksIntoTheNotchThenHides() {
+        OPEN(w);
+        w.listen(lines(5)); QVERIFY(w.settle());
+        const double open = w.shape->height();
+        QVERIFY(open > 100);
+        w.heights.clear();
+        w.model.set("hidden");
+        QCOMPARE(w.viewName(), QString("hidden"));
+        QVERIFY2(w.window->isVisible(), "hidden before the closing animation");
+        QTRY_VERIFY_WITH_TIMEOUT(!w.window->isVisible(), 5000);
+        QVERIFY2(w.shape->height() <= 1, qPrintable(QString("window hid with %1 px still drawn").arg(w.shape->height())));
+        QVERIFY2(w.heights.size() >= 6, "no animation");
+        double previous = open;
+        for (double h : w.heights) {
+            QVERIFY2(h <= previous + 0.5, qPrintable(QString("grew while closing: %1 -> %2").arg(previous).arg(h)));
+            // A quarter of the panel in one step would be a jump, not an animation.
+            QVERIFY2(previous - h <= open * 0.4 + 4, qPrintable(QString("jump %1 -> %2").arg(previous).arg(h)));
+            previous = h;
+        }
+    }
+    void unfoldsOutOfTheNotchWithoutAJump() {
+        OPEN(w);
+        w.model.set("listening"); QVERIFY(w.settle());
+        const double closed = w.shape->height();
+        w.heights.clear();
+        w.listen(lines(3)); QVERIFY(w.settle());
+        const double open = w.shape->height();
+        QVERIFY(open > closed + 60);
+        QVERIFY2(w.heights.size() >= 6, "no animation");
+        double previous = closed;
+        for (double h : w.heights) {
+            QVERIFY2(std::abs(h - previous) <= (open - closed) * 0.45, qPrintable(QString("jump %1 -> %2").arg(previous).arg(h)));
+            previous = h;
+        }
+    }
+    void growsSmoothlyAndOnlyDownwardsWhileTextIsAdded() {
+        OPEN(w);
+        w.listen(lines(1)); QVERIFY(w.settle());
+        const double top = w.shapeRect().top();
+        double previous = w.shape->height();
+        w.heights.clear();
+        for (int n = 2; n <= 30; ++n) {
+            w.listen(lines(n), "and more");
+            QTest::qWait(n % 3 ? 40 : 300);  // some updates arrive while still moving
+            QCOMPARE(w.shapeRect().top(), top);
+        }
+        QVERIFY(w.settle());
+        int steps = 0;
+        for (double h : w.heights) {
+            QVERIFY2(h >= previous - 0.5, qPrintable(QString("shrank %1 -> %2 while text was added").arg(previous).arg(h)));
+            // Several lines can be queued; one rendered step never exceeds one line and a half.
+            QVERIFY2(h - previous <= 34, qPrintable(QString("jump %1 -> %2").arg(previous).arg(h)));
+            previous = h; ++steps;
+        }
+        QVERIFY2(steps > 20, "the height did not animate");
+    }
+    void aSingleNewLineIsAnimated() {
+        OPEN(w);
+        w.listen(lines(2)); QVERIFY(w.settle());
+        const double before = w.shape->height();
+        w.heights.clear();
+        w.listen(lines(3)); QVERIFY(w.settle());
+        const double added = w.shape->height() - before;
+        QVERIFY2(added > 14 && added < 40, qPrintable(QString("one line added %1 px").arg(added)));
+        QVERIFY2(w.heights.size() >= 4, "the new line snapped into place");
+    }
+    void surfaceNeverChangesDuringASession() {
+        OPEN(w);
+        w.model.set("preparing", {}, {}, "Loading…"); QVERIFY(w.settle());
+        w.listen("A few words."); QVERIFY(w.settle());
+        w.listen(lines(80)); QVERIFY(w.settle());
+        w.listen("Short again."); QVERIFY(w.settle(900));
+        w.model.set("finishing", lines(80), {}, "Finishing…"); QVERIFY(w.settle());
+        w.model.set("done", lines(80), {}, "Copied, press Ctrl+V"); QVERIFY(w.settle());
+        w.model.set("hidden");
+        QTRY_VERIFY_WITH_TIMEOUT(!w.window->isVisible(), 5000);
+        QVERIFY2(!w.surfaceChanged, "the surface was resized or moved");
+        QCOMPARE(w.window->size(), w.surface);
+    }
+    void neverTallerThanTheLimit_data() {
+        QTest::addColumn<int>("first");
+        QTest::newRow("all at once, with the unfolding overshoot") << 200;
+        QTest::newRow("just over the limit at once") << 25;
+        QTest::newRow("line by line") << 1;
+    }
+    void neverTallerThanTheLimit() {
+        QFETCH(int, first);
+        OPEN(w);
+        w.model.set("listening"); QVERIFY(w.settle());
+        w.listen(lines(first)); QVERIFY(w.settle());
+        for (int n = first + 1; n <= first + 30; ++n) { w.listen(lines(n)); QTest::qWait(30); }
+        QVERIFY(w.settle());
+        QVERIFY2(w.tallest <= w.maximum() + 0.01, qPrintable(QString("reached %1, limit %2").arg(w.tallest).arg(w.maximum())));
+        if (first >= 25) {
+            QVERIFY2(w.shape->height() >= w.maximum() - 2, qPrintable(QString::number(w.shape->height())));
+            QVERIFY(w.overflowing());
+        }
+    }
+    void everythingIsVisibleUntilTheLimit() {
+        OPEN(w);
+        int fitted = 0;
+        for (int n = 1; n <= 60; ++n) {
+            w.listen(lines(n)); QVERIFY(w.settle(250));
+            if (w.shape->height() >= w.maximum() - 1 && w.overflowing()) break;
+            ++fitted;
+            QVERIFY2(!w.overflowing(), qPrintable(QString("%1 lines clipped before the limit").arg(n)));
+            QVERIFY2(!w.barShown(), qPrintable(QString("scroll bar although %1 lines fit").arg(n)));
+            QCOMPARE(w.contentY(), 0.0);
+            const auto t = Window::rect(w.text), s = w.shapeRect();
+            QVERIFY2(t.top() >= s.top() && t.bottom() <= s.bottom() + 0.5,
+                     qPrintable(QString("line %1: text %2..%3, shape ends %4").arg(n).arg(t.top()).arg(t.bottom()).arg(s.bottom())));
+        }
+        // Half a screen holds many lines: the limit must not come early.
+        QVERIFY2(fitted >= (w.maximum() - 120) / 26, qPrintable(QString("only %1 lines fitted").arg(fitted)));
+    }
+    void newestLineStaysInViewAfterTheLimit() {
+        OPEN(w);
+        w.listen(lines(40)); QVERIFY(w.settle());
+        QVERIFY(w.overflowing());
+        for (int n = 41; n <= 52; n += 1) {
+            w.listen(lines(n), "newest words"); QVERIFY(w.settle(300));
+            QVERIFY2(std::abs(w.bottomGap()) <= 0.5, qPrintable(QString("%1 px of the newest text is hidden").arg(w.bottomGap())));
+            const auto v = Window::rect(w.view), s = w.shapeRect();
+            QVERIFY(v.bottom() <= s.bottom() + 0.5 && v.top() >= s.top());
+            QVERIFY(Window::rect(w.text).bottom() <= v.bottom() + 0.5);
+            QVERIFY(w.barShown());
+        }
+    }
+    void scrollBarAppearsOnlyWhenNeededInsideTheShapeWithoutReflow() {
+        OPEN(w);
+        w.listen(lines(3)); QVERIFY(w.settle());
+        QVERIFY(!w.barShown());
+        const double width = w.text->width(), viewWidth = w.view->width(), x = Window::rect(w.text).x();
+        const double three = w.text->height();
+        w.listen(lines(40)); QVERIFY(w.settle());
+        QVERIFY(w.barShown());
+        QCOMPARE(w.text->width(), width);
+        QCOMPARE(w.view->width(), viewWidth);
+        QCOMPARE(Window::rect(w.text).x(), x);
+        const auto bar = Window::rect(w.bar), s = w.shapeRect(), t = Window::rect(w.text);
+        QVERIFY2(s.contains(bar), "scroll bar outside the shape");
+        QVERIFY2(bar.center().x() > s.center().x(), "scroll bar is not at the right");
+        QVERIFY2(bar.left() >= t.right() - 0.5, "scroll bar covers text");
+        w.listen(lines(3)); QVERIFY(w.settle(900));
+        QVERIFY(!w.barShown());
+        QCOMPARE(w.text->height(), three);
+    }
+    void wheelReachesTheFirstLineAndFollowingPausesUntilTheBottom() {
+        OPEN(w);
+        w.listen(lines(40)); QVERIFY(w.settle());
+        const double bottom = w.contentY();
+        QVERIFY(bottom > 100);
+        w.wheel(120); QVERIFY(w.settle(300));
+        QVERIFY2(w.contentY() < bottom - 5, "the wheel does not scroll");
+        for (int i = 0; i < 60; ++i) w.wheel(120);
+        QVERIFY(w.settle(300));
+        QCOMPARE(w.contentY(), 0.0);
+        QVERIFY(Window::rect(w.text).top() >= Window::rect(w.view).top() - 0.5);
+        // New text must not drag the reader away.
+        for (int n = 41; n <= 48; ++n) { w.listen(lines(n)); QTest::qWait(60); }
+        QVERIFY(w.settle());
+        QCOMPARE(w.contentY(), 0.0);
+        QVERIFY(w.barShown());
+        for (int i = 0; i < 80; ++i) w.wheel(-120);
+        QVERIFY(w.settle(300));
+        QVERIFY2(std::abs(w.bottomGap()) <= 0.5, "cannot scroll back to the bottom");
+        w.listen(lines(55)); QVERIFY(w.settle());
+        QVERIFY2(std::abs(w.bottomGap()) <= 0.5, "following did not resume at the bottom");
+    }
+    void aSmallScrollUpIsAlsoRespected() {
+        OPEN(w);
+        w.listen(lines(40)); QVERIFY(w.settle());
+        w.wheel(120); QVERIFY(w.settle(300));
+        const double held = w.contentY();
+        w.listen(lines(45)); QVERIFY(w.settle());
+        QVERIFY2(std::abs(w.contentY() - held) <= 0.5, qPrintable(QString("moved from %1 to %2").arg(held).arg(w.contentY())));
+    }
+    void theScrollBarCanBeDragged() {
+        OPEN(w);
+        w.listen(lines(40)); QVERIFY(w.settle());
+        const auto bar = Window::rect(w.bar);
+        const QPoint low(qRound(bar.center().x()), qRound(bar.bottom() - 6));
+        const QPoint high(low.x(), qRound(bar.top() + 1));
+        QTest::mousePress(w.window, Qt::LeftButton, Qt::NoModifier, low);
+        for (int i = 1; i <= 10; ++i) QTest::mouseMove(w.window, low + (high - low) * i / 10, 10);
+        QTest::mouseRelease(w.window, Qt::LeftButton, Qt::NoModifier, high);
+        QVERIFY(w.settle(300));
+        QCOMPARE(w.contentY(), 0.0);
+        w.listen(lines(45)); QVERIFY(w.settle());
+        QCOMPARE(w.contentY(), 0.0);
+        const auto again = Window::rect(w.bar);
+        const QPoint top(qRound(again.center().x()), qRound(again.top() + 6));
+        const QPoint end(top.x(), qRound(again.bottom() + 40));
+        QTest::mousePress(w.window, Qt::LeftButton, Qt::NoModifier, top);
+        for (int i = 1; i <= 10; ++i) QTest::mouseMove(w.window, top + (end - top) * i / 10, 10);
+        QTest::mouseRelease(w.window, Qt::LeftButton, Qt::NoModifier, end);
+        QVERIFY(w.settle(300));
+        QVERIFY2(std::abs(w.bottomGap()) <= 0.5, qPrintable(QString::number(w.bottomGap())));
+        QCOMPARE(w.model.toggles, 0);
+    }
+    void aNewSessionFollowsAgain() {
+        OPEN(w);
+        w.listen(lines(40)); QVERIFY(w.settle());
+        for (int i = 0; i < 60; ++i) w.wheel(120);
+        QVERIFY(w.settle(300));
+        w.model.set("done", lines(40), {}, "Pasted"); QVERIFY(w.settle());
+        w.model.set("hidden");
+        QTRY_VERIFY_WITH_TIMEOUT(!w.window->isVisible(), 5000);
+        w.model.set("preparing", {}, {}, "Loading…"); QTest::qWait(100);
+        w.listen(lines(40)); QVERIFY(w.settle());
+        QVERIFY2(std::abs(w.bottomGap()) <= 0.5, "the new session starts scrolled up");
+    }
+
+    // --- placement inside the surface and what is drawn ---
+    void theShapeHangsFromTheTopEdgeCentred() {
+        OPEN(w);
+        const auto check = [&] {
+            const auto s = w.shapeRect();
+            if (std::abs(s.top()) > 0.5 || std::abs(s.center().x() - w.window->width() / 2.0) > 1.0) {
+                qWarning() << "shape" << s << "surface" << w.window->size();
+                return false;
+            }
+            return true;
+        };
+        w.model.set("preparing", {}, {}, "Loading\u2026"); QVERIFY(w.settle()); QVERIFY(check());
+        w.listen("Words."); QVERIFY(w.settle()); QVERIFY(check());
+        w.listen(lines(60)); QVERIFY(w.settle()); QVERIFY(check());
+        w.model.set("done", lines(60), {}, "Pasted"); QVERIFY(w.settle()); QVERIFY(check());
+    }
+    void theNotchSlidesOutOfTheTopEdge() {
+        OPEN(w);
+        QList<double> bottoms;
+        w.model.set("preparing", {}, {}, "Loading\u2026");
+        QElapsedTimer t; t.start();
+        while (t.elapsed() < 900) { bottoms << w.shapeRect().bottom(); QTest::qWait(8); }
+        QVERIFY(w.settle());
+        const double end = w.shapeRect().bottom();
+        QVERIFY(end >= 24);
+        int between = 0;
+        for (double b : bottoms) between += b < end - 2;
+        QVERIFY2(between >= 2, "the notch appeared at full size at once");
+    }
+    void viewIsOpenOnlyForTextWhileListeningOrFinishing_data() {
+        QTest::addColumn<QString>("stage");
+        QTest::addColumn<QString>("formatted");
+        QTest::addColumn<QString>("pending");
+        QTest::addColumn<QString>("view");
+        for (const auto *stage : {"hidden", "preparing", "listening", "finishing", "done", "error"}) {
+            const QString s = stage;
+            const bool live = s == "listening" || s == "finishing";
+            const QString closed = s == "hidden" ? "hidden" : "notch";
+            QTest::addRow("%s, no text", stage) << s << "" << "" << closed;
+            QTest::addRow("%s, formatted", stage) << s << "Words." << "" << (live ? QString("open") : closed);
+            QTest::addRow("%s, pending", stage) << s << "" << "words" << (live ? QString("open") : closed);
+        }
+    }
+    void viewIsOpenOnlyForTextWhileListeningOrFinishing() {
+        QFETCH(QString, stage); QFETCH(QString, formatted); QFETCH(QString, pending); QFETCH(QString, view);
+        OPEN(w);
+        w.model.set("preparing", {}, {}, "Loading\u2026");
+        w.model.set(stage, formatted, pending, "Status.");
+        QCOMPARE(w.viewName(), view);
+    }
+    void theNotchShowsNothingElseBeforeTheFirstWords() {
+        OPEN(w);
+        for (const auto *stage : {"preparing", "listening"}) {
+            w.model.set(stage, {}, {}, QString(stage) == "preparing" ? "Loading\u2026" : "");
+            QVERIFY(w.settle());
+            QVERIFY2(!shown(w.text), "transcript text in the bare notch");
+            QVERIFY2(!shown(w.bar), "scroll bar in the bare notch");
+            QVERIFY(w.shape->height() <= 60);
+        }
+    }
+    void theNotchShowsTheResult_data() {
+        QTest::addColumn<QString>("stage");
+        QTest::addColumn<QString>("status");
+        QTest::newRow("pasted") << "done" << "Pasted";
+        QTest::newRow("copied") << "done" << "Copied, press Ctrl+V";
+        QTest::newRow("failed") << "error" << "Speech server gone. Text copied.";
+    }
+    void theNotchShowsTheResult() {
+        QFETCH(QString, stage); QFETCH(QString, status);
+        OPEN(w);
+        w.listen(lines(10)); QVERIFY(w.settle());
+        w.model.set(stage, lines(10), {}, status); QVERIFY(w.settle(700));
+        auto *label = w.find("statusText");
+        QVERIFY(label);
+        QCOMPARE(label->property("text").toString(), status);
+        QVERIFY2(shown(label), "the result is not visible");
+        QVERIFY2(!label->property("truncated").toBool(), "the result is cut off");
+        QVERIFY2(w.shapeRect().adjusted(-0.5, -0.5, 0.5, 0.5).contains(Window::rect(label)), "outside the notch");
+        QVERIFY(!shown(w.text));
+    }
+    void theShapeIsOneContinuousBlackPieceOnATransparentSurface() {
+        OPEN(w);
+        w.listen(lines(4)); QVERIFY(w.settle(900));
+        const QImage image = w.window->grabWindow().convertToFormat(QImage::Format_ARGB32);
+        QVERIFY(!image.isNull());
+        const double scale = image.width() / double(w.window->width());
+        const auto s = w.shapeRect();
+        const int left = int(s.left() * scale), right = int(s.right() * scale);
+        for (int y = 1; y < int((s.bottom() - 24) * scale); ++y) {
+            int solid = 0, black = 0;
+            for (int x = left; x < right; ++x) {
+                const QRgb p = image.pixel(x, y);
+                if (qAlpha(p) >= 250) { ++solid; black += qGray(p) <= 30; }
+            }
+            QVERIFY2(solid >= 0.6 * (right - left), qPrintable(QString("gap in the shape at row %1").arg(y)));
+            QVERIFY2(black >= 0.4 * (right - left), qPrintable(QString("row %1 is not black").arg(y)));
+        }
+        // Around the shape the surface is see-through.
+        const int below = int((s.bottom() + 12) * scale);
+        if (below < image.height())
+            for (int x = 0; x < image.width(); x += 3) QCOMPARE(qAlpha(image.pixel(x, below)), 0);
+        const int middle = int(s.center().y() * scale);
+        if (left > 20) QCOMPARE(qAlpha(image.pixel(2, middle)), 0);
+        if (right < image.width() - 20) QCOMPARE(qAlpha(image.pixel(image.width() - 3, middle)), 0);
+    }
+    void theLimitIsAWholeNumberOfPixels() {
+        OPEN(w);
+        const double v = w.window->property("maximumShapeHeight").toDouble();
+        QCOMPARE(v, std::floor(v));
+        w.listen(lines(200)); QVERIFY(w.settle(900));
+        QVERIFY(w.shape->height() <= v + 0.01);
+        QVERIFY(w.shape->height() >= v - 2);
+    }
+    void theTextAreaIsAFlickableAndTheBarIsSlim() {
+        OPEN(w);
+        QVERIFY(w.view->inherits("QQuickFlickable"));
+        w.listen(lines(40)); QVERIFY(w.settle());
+        QVERIFY2(w.bar->width() > 0 && w.bar->width() <= 16, qPrintable(QString::number(w.bar->width())));
+        QVERIFY(w.bar->height() > w.bar->width() * 3);
+    }
+    void followingResumesWhenTheTextFitsAgain() {
+        OPEN(w);
+        w.listen(lines(40)); QVERIFY(w.settle());
+        for (int i = 0; i < 60; ++i) w.wheel(120);
+        QVERIFY(w.settle(300));
+        w.listen(lines(3)); QVERIFY(w.settle(900));
+        QVERIFY(!w.overflowing());
+        QCOMPARE(w.contentY(), 0.0);
+        w.listen(lines(50)); QVERIFY(w.settle());
+        QVERIFY2(std::abs(w.bottomGap()) <= 0.5, qPrintable(QString("%1 px hidden below").arg(w.bottomGap())));
+    }
+    void followingResumesWhenShorterTextPutsTheViewAtTheBottom() {
+        OPEN(w);
+        w.listen(lines(50)); QVERIFY(w.settle());
+        w.wheel(120); QVERIFY(w.settle(300));
+        QVERIFY(w.bottomGap() > 1);
+        // So much shorter, yet still overflowing, that the held position is past the end.
+        const double held = w.contentY();
+        int n = 49;
+        for (; n > 10; --n) {
+            w.listen(lines(n)); QVERIFY(w.settle(200));
+            if (w.contentHeight() - w.view->height() <= held) break;
+        }
+        QVERIFY(w.settle());
+        QVERIFY(w.overflowing());
+        QVERIFY2(std::abs(w.bottomGap()) <= 0.5, qPrintable(QString::number(w.bottomGap())));
+        w.listen(lines(60)); QVERIFY(w.settle());
+        QVERIFY2(std::abs(w.bottomGap()) <= 0.5, qPrintable(QString("%1 px hidden below").arg(w.bottomGap())));
+    }
+    void aNewSessionWhileTheNotchIsStillThereShowsAFreshNotch() {
+        OPEN(w);
+        w.listen(lines(10)); QVERIFY(w.settle());
+        w.model.set("done", lines(10), {}, "Pasted"); QVERIFY(w.settle());
+        w.model.set("preparing", {}, {}, "Loading\u2026");
+        QTRY_VERIFY_WITH_TIMEOUT(w.window->isVisible(), 3000);
+        QVERIFY(w.settle());
+        QVERIFY(w.window->isVisible());
+        QCOMPARE(w.viewName(), QString("notch"));
+        QVERIFY(w.shape->height() >= 24 && w.shape->height() <= 60);
+        QVERIFY(!shown(w.text));
+        QVERIFY(!w.inputRect().isEmpty());
+    }
+    void markdownIsNotInterpretedEither() {
+        OPEN(w);
+        const QString md = "**stars** _under_ `code` # heading [link](image://leak/m) ![x](image://leak/n)";
+        w.listen(md); QVERIFY(w.settle());
+        const int format = w.text->property("textFormat").toInt();
+        QVERIFY2(format != int(Qt::MarkdownText), "Markdown format");
+        const auto t = w.text->property("text").toString();
+        auto out = format == Qt::PlainText ? t : QTextDocumentFragment::fromHtml(t).toPlainText();
+        QCOMPARE(out.replace(QChar::Nbsp, ' ').trimmed(), md);
+        w.window->grabWindow();
+        QTest::qWait(300);
+        QVERIFY2(g_loads.isEmpty(), qPrintable(g_loads.join(' ')));
+    }
+
+    // --- clicks ---
+    void inputRectIsTheVisibleShape() {
+        OPEN(w);
+        const QRectF surface(0, 0, w.window->width(), w.window->height());
+        QStringList bad;
+        const auto sample = [&](int milliseconds) {
+            QElapsedTimer t; t.start();
+            while (t.elapsed() < milliseconds) {
+                QTest::qWait(12);
+                const auto in = w.inputRect();
+                if (!in.isEmpty() && !surface.contains(in)) bad << "outside the surface";
+                // While a spring overshoots by a hair, allow 8 px; settled is checked below.
+                if (w.window->isVisible() && w.shape->height() > 1) {
+                    const auto s = w.shapeRect().adjusted(8, 0, -8, -8);
+                    if (!s.isEmpty() && !in.contains(s))
+                        bad << QString("shape %1x%2 not covered by %3x%4").arg(s.width()).arg(s.height()).arg(in.width()).arg(in.height());
+                }
+            }
+        };
+        const auto exact = [&] {
+            const auto in = w.inputRect(), s = w.shapeRect();
+            return std::abs(in.left() - s.left()) <= 2 && std::abs(in.right() - s.right()) <= 2
+                && std::abs(in.top() - s.top()) <= 1 && std::abs(in.bottom() - s.bottom()) <= 2;
+        };
+        QVERIFY(w.inputRect().isEmpty());
+        w.model.set("preparing", {}, {}, "Loading…"); sample(900); QVERIFY(w.settle()); QVERIFY(exact());
+        QVERIFY(w.inputRect().height() <= 60 && w.inputRect().width() <= 490);
+        w.listen("Words."); sample(900); QVERIFY(w.settle()); QVERIFY(exact());
+        w.listen(lines(60)); sample(900); QVERIFY(w.settle()); QVERIFY(exact());
+        w.model.set("done", lines(60), {}, "Pasted"); sample(900); QVERIFY(w.settle()); QVERIFY(exact());
+        QVERIFY2(w.inputRect().height() <= 60, "clicks are still caught where the panel was");
+        w.model.set("hidden"); sample(1200);
+        QTRY_VERIFY_WITH_TIMEOUT(!w.window->isVisible(), 5000);
+        QVERIFY(w.inputRect().isEmpty());
+        QVERIFY2(bad.isEmpty(), qPrintable(bad.mid(0, 5).join("; ")));
+    }
+    void stopButtonCallsToggleExactlyOnce() {
+        OPEN(w);
+        w.listen("Some words."); QVERIFY(w.settle());
+        QVERIFY(w.stop->isVisible() && w.stop->isEnabled());
+        const auto centre = Window::rect(w.stop).center().toPoint();
+        QVERIFY(w.inputRect().contains(centre));
+        QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, Window::rect(w.view).center().toPoint());
+        QCOMPARE(w.model.toggles, 0);
+        QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, centre);
+        QTest::qWait(100);
+        QCOMPARE(w.model.toggles, 1);
+        w.model.set("finishing", "Some words.", {}, "Finishing…"); QVERIFY(w.settle());
+        QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, centre);
+        QCOMPARE(w.model.toggles, 1);  // a second stop would start a new session
+    }
+
+    // --- text ---
+    void mainTextIsFormattedThenPendingAndPendingIsDimmer() {
+        OPEN(w);
+        const auto plain = [&] {
+            const auto t = w.text->property("text").toString();
+            auto out = w.text->property("textFormat").toInt() == Qt::PlainText ? t : QTextDocumentFragment::fromHtml(t).toPlainText();
+            return out.replace(QChar::Nbsp, ' ').replace(QChar::LineSeparator, '\n').replace(QChar::ParagraphSeparator, '\n');
+        };
+        w.listen("First line.\nSecond", "third fourth"); QVERIFY(w.settle());
+        QCOMPARE(plain(), QString("First line.\nSecond third fourth"));
+        QVERIFY(w.text->height() > 30);  // the line break is one
+        const auto brightest = [&](const QString &formatted, const QString &pending) {
+            w.listen(formatted, pending);
+            w.settle(600);
+            const QImage image = w.window->grabWindow();
+            const auto r = Window::rect(w.text).toAlignedRect();
+            const double scale = image.width() / double(w.window->width());
+            int best = 0;
+            for (int y = int(r.top() * scale); y < int(r.bottom() * scale) && y < image.height(); ++y)
+                for (int x = int(r.left() * scale); x < int(r.right() * scale) && x < image.width(); ++x)
+                    best = std::max(best, qGray(image.pixel(x, y)));
+            return best;
+        };
+        const int decided = brightest("MMMMMMMM", ""), undecided = brightest("", "MMMMMMMM");
+        QVERIFY2(decided > 180, qPrintable(QString::number(decided)));
+        QVERIFY2(undecided > 30 && undecided < decided - 50, qPrintable(QString("%1 vs %2").arg(undecided).arg(decided)));
+    }
+    void untrustedTextIsShownLiterallyAndLoadsNothing() {
+        OPEN(w);
+        const QString evil = "<img src=\"image://leak/a\"> <img src='http://127.0.0.1:9/b.png'> <b>bold</b> "
+                             "<a href=\"x\">link</a> &amp; &lt; </font> \"q\" 'q' a  b";
+        const QString pending = "<font color=\"red\"><img src=image://leak/p>";
+        w.model.set("preparing", {}, {}, evil); QVERIFY(w.settle(300));
+        w.listen(evil, pending); QVERIFY(w.settle());
+        const auto t = w.text->property("text").toString();
+        auto shown = w.text->property("textFormat").toInt() == Qt::PlainText ? t : QTextDocumentFragment::fromHtml(t).toPlainText();
+        shown.replace(QChar::Nbsp, ' ');
+        QCOMPARE(shown, evil + ' ' + pending);
+        for (const auto *name : {"heardText", "statusText"})
+            QCOMPARE(w.find(name)->property("textFormat").toInt(), int(Qt::PlainText));
+        w.model.set("error", {}, {}, evil); QVERIFY(w.settle());
+        QCOMPARE(w.find("statusText")->property("text").toString(), evil);
+        w.window->grabWindow();
+        QTest::qWait(300);
+        QVERIFY2(g_loads.isEmpty(), qPrintable(g_loads.join(' ')));
+    }
+    void previewPlaysByItselfAndNeverTouchesDictation() {
+        Window w(true);
+        QVERIFY(w.complete());
+        QTRY_COMPARE_WITH_TIMEOUT(w.viewName(), QString("open"), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(w.text->property("text").toString().size() > 20, 8000);
+        QTRY_VERIFY(w.stop->isVisible() && w.stop->opacity() > 0.9);
+        QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, Window::rect(w.stop).center().toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(w.viewName() != "open" || w.window->property("stage").toString() != "listening", 3000);
+        w.model.set("listening", "REAL SECRET TEXT");
+        QTest::qWait(300);
+        QVERIFY(!w.text->property("text").toString().contains("REAL SECRET"));
+        QCOMPARE(w.model.toggles, 0);
+        QCOMPARE(w.model.reads, 0);
+    }
+};
+
+int main(int argc, char **argv) {
+    // SAYLINE_SCREEN=WxH picks the offscreen screen size.
+    const QByteArray size = qgetenv("SAYLINE_SCREEN");
+    Sandbox &box = Sandbox::instance();
+    if (!size.isEmpty()) {
+        QByteArray screens;
+        int x = 0, n = 0;
+        for (const auto &one : size.split(',')) {
+            const auto parts = one.split('x');
+            screens += QByteArray(n ? "," : "") + "{\"name\":\"test" + QByteArray::number(n) + "\",\"x\":"
+                + QByteArray::number(x) + ",\"y\":0,\"width\":" + parts.value(0) + ",\"height\":" + parts.value(1)
+                + ",\"logicalDpi\":96,\"logicalBaseDpi\":96,\"dpr\":1}";
+            x += parts.value(0).toInt();
+            ++n;
+        }
+        box.write("screen.json", "{\"screens\":[" + screens + "]}");
+        qputenv("QT_QPA_PLATFORM", "offscreen:configfile=" + box.path("screen.json").toUtf8());
+    }
+    qputenv("QT_QUICK_BACKEND", "software");
+    qputenv("QML_DISABLE_DISK_CACHE", "1");
+    QGuiApplication app(argc, argv);
+    if (!size.isEmpty() && (app.screens().size() != size.split(',').size()
+            || app.primaryScreen()->geometry().height() != size.split(',').first().split('x').value(1).toInt()))
+        qFatal("the requested screens were not applied");
+    WindowTest test;
+    return QTest::qExec(&test, argc, argv);
+}
+#include "window_test.moc"

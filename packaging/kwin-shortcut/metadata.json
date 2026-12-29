@@ -3,7 +3,7 @@
         "Id": "sayline-shortcut",
         "Name": "Sayline shortcut",
         "Description": "Toggle local dictation with Ctrl+Space, starting Sayline on demand",
-        "Version": "0.4.0",
+        "Version": "0.5.0",
         "License": "MIT"
     },
     "X-Plasma-API": "javascript",

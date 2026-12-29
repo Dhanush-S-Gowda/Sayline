@@ -10,31 +10,37 @@
 #include <QNetworkAccessManager>
 #include <QProcess>
 #include <QTemporaryFile>
+#include <QThread>
 #include <QTimer>
 #include <QWebSocket>
 #include <memory>
 #include "transcript.h"
 #include "clipboardwriter.h"
+#include "formatterworker.h"
 
 class Controller : public QObject, protected QDBusContext {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.sayline.Sayline")
-    Q_PROPERTY(bool shown READ shown NOTIFY changed)
-    Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(QString stage READ stage NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
-    Q_PROPERTY(QString transcript READ transcript NOTIFY changed)
-    Q_PROPERTY(bool punctuationEnabled READ punctuationEnabled WRITE setPunctuationEnabled NOTIFY changed)
+    Q_PROPERTY(QString heard READ heard NOTIFY changed)
+    Q_PROPERTY(QString formatted READ formatted NOTIFY changed)
+    Q_PROPERTY(QString pending READ pending NOTIFY changed)
     Q_PROPERTY(double level READ level NOTIFY changed)
+    Q_PROPERTY(int elapsed READ elapsed NOTIFY changed)
 public:
-    explicit Controller(QObject *parent = nullptr);
+    // An empty factory means the real language model.
+    explicit Controller(QObject *parent = nullptr, FormatterFactory factory = {});
     ~Controller() override;
     bool shown() const { return m_shown; }
-    bool busy() const { return m_phase == WaitingForFocus || m_phase == Loading || m_phase == Connecting || m_phase == Finalizing; }
+    QString stage() const;
     QString status() const { return m_status; }
-    QString transcript() const { return m_transcript.display(); }
-    bool punctuationEnabled() const { return m_punctuationEnabled; }
-    Q_INVOKABLE void setPunctuationEnabled(bool enabled);
+    QString heard() const { return m_transcript.display(); }
+    QString formatted() const;
+    QString pending() const;
+    QString transcript() const;  // formatted and pending as one string
     double level() const { return m_level; }
+    int elapsed() const { return m_elapsed; }
     void initializeFocusBridge();
     void shutdown();
 public slots:
@@ -49,7 +55,8 @@ signals:
     void shortcutSoundRequested();
 private:
     friend class ControllerTest;
-    enum Phase { Idle, WaitingForFocus, Loading, Connecting, Listening, Finalizing, Failed, Exiting };
+    // The numbers are logged: add new phases at the end.
+    enum Phase { Idle, WaitingForFocus, Loading, Connecting, Listening, Finalizing, Failed, Exiting, Formatting, Pasting };
     void startSession();
     void toggleForWindow(const QString &windowId);
     void acceptFocus(const QString &id, const QString &resourceClass);
@@ -62,23 +69,38 @@ private:
     void readAudio();
     void stopAudio();
     void finishSession();
-    void fail(const QString &message);
-    void pumpInsertion();
-    void injectKeys(const QStringList &keys);
+    // keepWords: copy what was heard, without pasting it.
+    void fail(const QString &message, bool keepWords = true);
+    void copyHeard(const QString &text);
+    bool finishing() const { return m_phase == Finalizing || m_phase == Formatting || m_phase == Pasting; }
+    FormatterWorker &formatter();
+    void stopFormatter();
+    void feedFormatter();
+    void publishText(const QString &text);
+    void sendPasteKeys();
+    void endSession(const QString &status);
     void saveHistory();
     void beginExit();
     void setPhase(Phase phase, const QString &status);
 
     std::unique_ptr<QAudioOutput> m_soundOutput;
     std::unique_ptr<QMediaPlayer> m_soundPlayer;
-    bool m_punctuationEnabled = false;
     Phase m_phase = Idle;
     bool m_shown = false, m_ready = false, m_probePending = false;
-    bool m_restart = false, m_injecting = false, m_insertionFailed = false;
-    QString m_status = "Ready", m_focusId, m_focusClass, m_injectionFocus;
-    QString m_inserted, m_pendingText, m_lastError, m_backendLog;
+    bool m_restart = false, m_injecting = false;
+    QString m_status = "Ready", m_focusId, m_focusClass;
+    QString m_lastError, m_backendLog;
     Transcript m_transcript;
     double m_level = 0;
+    int m_elapsed = 0;
+    // Formatting engine: its latest answer for the current session.
+    FormatterFactory m_factory;
+    FormatterWorker *m_formatter = nullptr;
+    QThread m_formatterThread;
+    quint64 m_sessionNumber = 1;  // 0 tells the worker to abandon
+    std::vector<std::string> m_words;
+    bool m_engineFailed = false, m_final = false;
+    QString m_engineSource, m_engineText, m_enginePending, m_finalText;
     QDateTime m_started;
     QString m_sessionId, m_bridgeToken;
     QString m_placementTarget;
@@ -87,10 +109,12 @@ private:
     QElapsedTimer m_audioLogTime;
     QProcess m_backend, m_keys;
     ClipboardWriter m_clipboard;
-    QStringList m_pendingKeys;
+    std::unique_ptr<ClipboardWriter> m_recovery;  // the copy made after a failure
     QWebSocket m_socket;
     QNetworkAccessManager m_network;
-    QTimer m_poll, m_deadline, m_idle, m_insertionTimer, m_keyDeadline, m_killTimer, m_focusDeadline, m_snapshotTimer, m_historyTimer;
+    QTimer m_poll, m_deadline, m_idle, m_keyDeadline, m_killTimer, m_focusDeadline, m_snapshotTimer, m_historyTimer;
+    QTimer m_engineDeadline, m_doneTimer, m_elapsedTimer;
+    QElapsedTimer m_listenTime;
     QElapsedTimer m_loadTime;
     std::unique_ptr<QAudioSource> m_audio;
     QIODevice *m_audioDevice = nullptr;

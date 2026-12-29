@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the punctuator decides</title>
+<meta name="claude:search" content="A step-by-step explainer of a live dictation punctuator: speech is transcribed into words, and a small language model decides the punctuation, capitals, quotes, line breaks and numbered lists between them. It walks through tokens, probabilities and logarithms, a quick check at every gap, a beam search over punctuation, exact rescoring, and the key-value cache, with worked numbers and timings. Black and white pages with a mint accent, token chips, tables and bar charts.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b0b0b);--ink:light-dark(#0b0b0b,#f2f2f2);--soft:light-dark(#5b5b5b,#a9a9a9);--line:light-dark(#e4e4e4,#262626);--mint:#b8f5d0;--mint-ink:light-dark(#0b0b0b,#b8f5d0);--field:light-dark(#b8f5d0,#0b0b0b);--chip:light-dark(#f3f3f3,#181818);--alt:light-dark(#f6f6f4,#121212)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,system-ui,sans-serif;line-height:1.08;margin:0 0 .5em}
+h1{font-size:clamp(34px,5.2vw,54px);font-weight:700;letter-spacing:-.01em}
+h2{font-size:clamp(28px,3.6vw,40px);font-weight:700;margin-top:.2em}
+h3{font-size:21px;font-weight:700;margin-top:1.8em}
+p,li{max-width:70ch}
+a{color:inherit;text-decoration-color:var(--soft);text-underline-offset:3px}
+.band{padding-block:clamp(36px,5vw,72px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px));border-top:1px solid var(--line)}
+section.band:nth-of-type(even){background:var(--alt)}
+.wrap{max-width:1240px;margin:0 auto}
+.lead{font-size:19px;color:var(--ink)}
+.note{color:var(--soft);font-size:15px;border-left:3px solid var(--mint);padding-left:12px}
+pre,.scroll{overflow-x:auto}.scroll a{flex:none}code{overflow-wrap:anywhere}
+code,.math,.tok{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+/* token chips */
+.toks{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 18px;align-items:flex-start}
+.tok{display:inline-flex;flex-direction:column;align-items:center;background:var(--chip);border:1px solid var(--line);border-radius:6px;padding:3px 7px;font-size:14px;white-space:pre;line-height:1.35}
+.tok i{font-style:normal;font-size:11px;color:var(--soft);font-family:Inter,system-ui,sans-serif}
+.tok.p{background:var(--mint);color:#0b0b0b;border-color:#8fe3b4;font-weight:600}
+.tok.p i{color:#2c5a3f}
+/* formulas */
+.math{background:var(--chip);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:14px 0 20px;font-size:14.5px;overflow-x:auto}
+.math div{white-space:pre-wrap;padding:2px 0}
+/* tables */
+.scroll{margin:14px 0 22px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;font-size:14px;color:var(--soft)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.win td{background:color-mix(in srgb,var(--mint) 55%,transparent);color:light-dark(#0b0b0b,#f2f2f2)}
+:root[data-theme=dark] tr.win td{background:color-mix(in srgb,var(--mint) 22%,transparent)}
+tr.cut td{color:var(--soft);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--soft) 60%,transparent)}
+/* bars */
+.bars{display:grid;gap:8px;margin:14px 0 22px}
+.bar{display:grid;grid-template-columns:minmax(0,13em) minmax(0,1fr) 5.5em;gap:12px;align-items:center;font-size:15px}
+.bar .lab{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.bar .track{height:18px;background:var(--chip);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.bar .fill{display:block;height:100%;background:light-dark(#0b0b0b,#f2f2f2)}
+.bar.win .fill{background:var(--mint)}
+.bar .val{text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:600px){.bar{grid-template-columns:minmax(0,1fr) 4.5em}.bar .track{grid-column:1/-1;grid-row:2}}
+/* decisions, figures, columns, steps */
+.yes,.no{display:inline-block;border-radius:999px;padding:1px 10px;font-size:13.5px;font-weight:600;white-space:nowrap}
+.yes{background:var(--mint);color:#0b0b0b}
+.no{background:light-dark(#0b0b0b,#f2f2f2);color:light-dark(#fff,#0b0b0b)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:14px;margin:20px 0 26px}
+.figs>div{border-top:3px solid var(--ink);padding-top:10px}
+.figs b{display:block;font-family:"Space Grotesk",Inter,sans-serif;font-size:clamp(28px,3.4vw,38px);line-height:1.05}
+.figs span{color:var(--soft);font-size:14.5px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:clamp(18px,3vw,40px);align-items:start}
+.steps{padding-left:1.3em;display:grid;gap:12px}
+.steps li{padding-left:6px}
+.steps li b{font-family:"Space Grotesk",Inter,sans-serif;font-size:17.5px}
+.steps li p{margin:.25em 0 0}
+/* nav */
+nav.scroll{display:flex;gap:6px;padding:10px max(5vw,16px);background:var(--bg);border-bottom:1px solid var(--line);white-space:nowrap}
+nav.scroll a{text-decoration:none;font-size:14.5px;padding:10px 12px;border-radius:999px;border:1px solid var(--line);min-height:44px;display:inline-flex;align-items:center}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--mint);color:#0b0b0b;outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+/* hero */
+.hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));border-top:0;padding:0}
+.hero>div{padding:clamp(32px,5vw,72px) max(5vw,16px)}
+.hero .field{background:var(--field);color:light-dark(#0b0b0b,#b8f5d0);display:flex;flex-direction:column;justify-content:center;gap:18px}
+:root[data-theme=dark] .hero .field{border-left:1px solid #1f3a2b}
+.sent{font-family:"Space Grotesk",Inter,sans-serif;font-size:clamp(24px,3.2vw,36px);line-height:1.3;font-weight:500}
+.slot{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;font-size:.9em;display:inline-block;min-width:2.6em;text-align:center;border:2px dashed currentColor;border-radius:8px;padding:0 .2em;margin:0 .1em}
+.slot.done{border-style:solid;background:light-dark(#0b0b0b,#b8f5d0);color:light-dark(#b8f5d0,#0b0b0b)}
+.hero .bars .fill{background:light-dark(#0b0b0b,#b8f5d0)}
+.hero .bars .bar.win .fill{background:light-dark(#0b0b0b,#b8f5d0)}
+.hero .bars .track{background:light-dark(#9fe6bc,#16251c);border-color:transparent}
+.hero .bars .bar:not(.win){opacity:.75}
+.hero p{max-width:60ch}
+/* flow diagram */
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;margin:22px 0 10px;list-style:none;padding:0}
+.flow li{border:1px solid var(--line);border-radius:10px;padding:14px;background:var(--bg);position:relative}
+.flow li b{display:block;font-family:"Space Grotesk",Inter,sans-serif;font-size:17px;margin-bottom:4px}
+.flow li.m{background:var(--mint);color:#0b0b0b;border-color:#8fe3b4}
+.flow li span{font-size:14.5px;color:inherit;opacity:.85}
+nav+.band{border-top:0}
+footer{padding:28px max(5vw,16px);color:var(--soft);font-size:14px;border-top:1px solid var(--line)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="hero">
+  <div>
+    <h1>How the live punctuator decides every comma, quote and line break</h1>
+    <p class="lead">Nemotron hears the words. A small language model, SmolLM2-135M, decides everything between them: punctuation, capital letters, quotation marks, line breaks and list numbers. It never changes a word, only the gap before it.</p>
+    <p>This page follows one sentence through every step, with the numbers: what the model is given, the probabilities it returns, the quick check every gap gets, the search for gaps that need more than one mark, and how the cache keeps it fast enough for live speech.</p>
+    <p class="note">Numbers are illustrative, rounded from runs of SmolLM2-135M on an Intel i5-1235U laptop; where a value was measured it says so.</p>
+  </div>
+  <div class="field" aria-label="The gap being decided">
+    <div class="sent">Hi team, thanks for joining the call. Sarah asked<span class="slot done">, "</span>Can we make the phone number optional<span class="slot done">?"</span></div>
+    <div class="bars">
+      <div class="bar win"><span class="lab">, "Can</span><span class="track"><span class="fill" style="width:53%"></span></span><span class="val">53%</span></div>
+      <div class="bar"><span class="lab">, “Can</span><span class="track"><span class="fill" style="width:22%"></span></span><span class="val">22%</span></div>
+      <div class="bar"><span class="lab">: “Can</span><span class="track"><span class="fill" style="width:8%"></span></span><span class="val">8%</span></div>
+      <div class="bar"><span class="lab">: Can</span><span class="track"><span class="fill" style="width:6%"></span></span><span class="val">6%</span></div>
+      <div class="bar"><span class="lab">␣can (no mark)</span><span class="track"><span class="fill" style="width:1%"></span></span><span class="val">&lt;1%</span></div>
+    </div>
+    <p>The gap after "asked" gets four characters at once: a comma, a space, an opening quote and a capital C. The model chose them by scoring every option against the next four words.</p>
+  </div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+  <a href="#pipeline">The loop</a>
+  <a href="#tokens">Tokens and probabilities</a>
+  <a href="#stage1">Stage 1: quick check</a>
+  <a href="#stage2">Stage 2: gap search</a>
+  <a href="#multi">Several marks</a>
+  <a href="#kvcache">KV cache and timing</a>
+  <a href="#settings">All settings</a>
+</nav>
+
+<section class="band" id="pipeline"><div class="wrap">
+  <h2>Words arrive one at a time, and each gap is decided in two stages</h2>
+  <p class="lead">While you speak, Nemotron sends a growing list of words, about one every 0.4 seconds. The formatter keeps two things: the text it has already written, and the words it has heard but not yet placed.</p>
+  <ul class="flow">
+    <li><b>Microphone</b><span>16,000 sound samples per second go to Nemotron.</span></li>
+    <li><b>Nemotron</b><span>Turns sound into words. It adds its own punctuation, which is thrown away.</span></li>
+    <li><b>Clean words</b><span>"sarah asked can we make the phone number optional": no marks, its sentence-start capitals lowered. Names keep their capitals.</span></li>
+    <li class="m"><b>Stage 1: quick check</b><span>One model pass. A gap where a plain space clearly wins is done.</span></li>
+    <li class="m"><b>Stage 2: gap search</b><span>Only for unsure gaps. Tries every punctuation option against the next 4 words.</span></li>
+    <li><b>Screen</b><span>The written text, with words not yet placed shown in grey.</span></li>
+  </ul>
+  <div class="cols">
+    <div>
+      <h3>What is written, and when</h3>
+      <p>Only one gap is decided at a time, from left to right. Stage 2 writes the chosen gap and the one word after it, then everything after that goes back to Stage 1. A gap waits for four words of right context, unless you pause for 1.2 seconds or press Stop, in which case it decides with the words it has.</p>
+      <p>If Nemotron changes a word it already sent (it sometimes corrects itself), the written text is cut back to that word and redone from there.</p>
+    </div>
+    <div>
+      <h3>What the formatter cannot do</h3>
+      <ul>
+        <li>Change, add or drop words. The only exception: a spoken number word at the start of a line can be written as a list number ("one" → "1.").</li>
+        <li>See further than four words ahead when it decides a gap.</li>
+        <li>Fix words Nemotron misheard.</li>
+      </ul>
+    </div>
+  </div>
+</div></section>

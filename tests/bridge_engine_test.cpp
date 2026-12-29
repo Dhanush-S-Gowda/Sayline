@@ -21,7 +21,7 @@ public:
     int pid = 0;
     bool skipTaskbar = false, skipPager = false, skipSwitcher = false;
     QList<QObject*> desktops;
-    QRectF frameGeometry{0, 0, 460, 48};
+    QRectF frameGeometry{0, 0, 700, 600};
     QRectF usableArea{0, 0, 1920, 1080};
     bool keepAbove() const { return above; }
     bool minimized() const { return mini; }
@@ -87,14 +87,18 @@ private slots:
         QVERIFY2(!result.isError(), qPrintable(result.toString()));
         QVERIFY(overlay.keepAbove());
         QVERIFY(overlay.skipTaskbar);
-        QCOMPARE(overlay.frameGeometry, QRectF(2970, 1340, 460, 48));
+        // Centred on the captured target's output, hung from the top of its usable area.
+        QCOMPARE(overlay.frameGeometry, QRectF(1920 + (2560 - 700) / 2, 100, 700, 600));
         overlay.frameGeometry.moveTopLeft({200, 300});
         QVERIFY(!editor.keepAbove());
         const auto focus = engine.evaluate("calls.find(c => c[3] === 'Focus')");
         QCOMPARE(focus.property(0).toString(), QString(":1.123"));
         QCOMPARE(focus.property(5).toString(), QString("dev.zed.Zed"));
         QCOMPARE(focus.property(6).toString(), QString("private-test-token"));
+        QVERIFY(engine.evaluate("calls.filter(c => c[3] === 'Focus' || c[3] === 'BridgeEvent')"
+                                ".every(c => c[6] === 'private-test-token')").toBool());
         QVERIFY(engine.evaluate("calls.some(c => c[3] === 'BridgeEvent' && c[4] === 'ready')").toBool());
+        QVERIFY(!engine.evaluate("calls.some(c => c[4] === 'error')").toBool());
         overlay.setMinimized(true);
         QVERIFY(!overlay.minimized());
         overlay.setKeepAbove(false);

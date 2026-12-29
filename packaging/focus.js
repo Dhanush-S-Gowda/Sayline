@@ -20,6 +20,9 @@ function enforceOverlay(window) {
     window.skipPager = true;
     window.skipSwitcher = true;
     window.desktops = [];
+    // No frame, and no close animation of KWin's on top of the app's own.
+    if ("noBorder" in window) window.noBorder = true;
+    if ("skipsCloseAnimation" in window) window.skipsCloseAnimation = true;
 }
 function findWindow(id) {
     var windows = workspace.stackingOrder;
@@ -36,10 +39,9 @@ function placeOverlay(window, targetId) {
     // WorkArea spans ALL outputs; MaximizeArea is output-local and excludes panels.
     var area = workspace.clientArea(KWin.MaximizeArea, target);
     var geometry = window.frameGeometry;
-    var gap = Math.max(64, Math.min(120, Math.round(area.height * 0.08)));
     window.frameGeometry = {
         x: Math.round(area.x + (area.width - geometry.width) / 2),
-        y: Math.round(area.y + area.height - geometry.height - gap),
+        y: Math.round(area.y),
         width: geometry.width,
         height: geometry.height
     };

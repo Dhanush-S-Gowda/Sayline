@@ -43,6 +43,11 @@ printf '%s\n' remove-old-executable >> "$SAYLINE_TEST_LOG"
 MOCK
 chmod +x "$fixture/bin/unlink"
 export PATH="$fixture/bin:$PATH"
+# Safety: refuse to run if the installer could reach a real desktop tool.
+for tool in qdbus6 kwriteconfig6 nemo-speech ydotool wl-copy wl-paste systemctl cmake unlink; do
+    [[ "$(command -v "$tool")" == "$fixture/bin/$tool" ]] || { echo "SAFETY: real $tool would be run" >&2; exit 1; }
+done
+export HOME="$fixture/home"
 export SAYLINE_TEST_LOG="$fixture/calls"
 unset SAYLINE_INSTALL_PREFIX
 

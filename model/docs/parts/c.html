@@ -1,0 +1,90 @@
+<section class="band" id="kvcache"><div class="wrap">
+<h2>The KV cache: the model never reads the same text twice</h2>
+<p class="lead">Each word the formatter looks at is turned into numbers that the model keeps. When new words arrive, the model reuses those saved numbers for the old words and only computes the new ones. This is the KV cache. The rest of this section shows why it is possible and what it saves, with small numbers.</p>
+
+<h3>1. Attention in small numbers</h3>
+<p>The model turns each token into a list of numbers. In each of its 30 layers, every token makes three short vectors:</p>
+<ul>
+  <li><b>query</b> (q): what this token is looking for</li>
+  <li><b>key</b> (k): what this token contains, so others can match against it</li>
+  <li><b>value</b> (v): what this token passes on when it is matched</li>
+</ul>
+<p>A token's output is a mix of the values of earlier tokens. The mix is set by how well the token's query matches each earlier key. Here is the rule:</p>
+<div class="math"><div>score_j = (q · k_j) / √d</div><div>weight_j = e^score_j / (sum of e^score over all earlier tokens)</div><div>output = sum over j of weight_j × v_j</div></div>
+<p>The dot product q · k is multiply-and-add: pair up the numbers, multiply each pair, then add the results. The divide by √d (here √2 = 1.414) keeps the numbers from getting too large. The weights are turned into positive numbers that add up to 1 by taking e (about 2.718) to the power of each score.</p>
+
+<h3>A worked example with d = 2 and three earlier tokens</h3>
+<p>Take three earlier tokens: <b>Sarah</b>, <b>·asked</b> and <b>,</b>. Each has a key and a value. A new token arrives with query q = (1, 2).</p>
+<div class="toks">
+  <span class="tok">Sarah</span>
+  <span class="tok">·asked</span>
+  <span class="tok p">,</span>
+  <span class="tok">·said</span>
+</div>
+<div class="scroll"><table>
+  <thead><tr><th>Earlier token</th><th>Key k</th><th>Value v</th><th class="num">q · k</th><th class="num">score = q · k / 1.414</th><th class="num">e^score</th><th class="num">weight</th></tr></thead>
+  <tbody>
+    <tr><td>Sarah</td><td>(1, 0)</td><td>(2, 0)</td><td class="num">1·1 + 2·0 = 1</td><td class="num">1 / 1.414 = 0.707</td><td class="num">2.028</td><td class="num">2.028 / 14.483 = 0.14</td></tr>
+    <tr><td>·asked</td><td>(0, 1)</td><td>(0, 2)</td><td class="num">1·0 + 2·1 = 2</td><td class="num">2 / 1.414 = 1.414</td><td class="num">4.113</td><td class="num">4.113 / 14.483 = 0.28</td></tr>
+    <tr class="win"><td>,</td><td>(1, 1)</td><td>(1, 1)</td><td class="num">1·1 + 2·1 = 3</td><td class="num">3 / 1.414 = 2.121</td><td class="num">8.342</td><td class="num">8.342 / 14.483 = 0.58</td></tr>
+  </tbody>
+</table></div>
+<p>The e^score column adds up to 2.028 + 4.113 + 8.342 = 14.483. The weights add up to 0.14 + 0.28 + 0.58 = 1.00, which is the check that the weights are correct.</p>
+<p>Now mix the values using those weights:</p>
+<div class="math"><div>x = 0.14 × 2 + 0.28 × 0 + 0.58 × 1 = 0.28 + 0 + 0.58 = 0.86</div><div>y = 0.14 × 0 + 0.28 × 2 + 0.58 × 1 = 0 + 0.56 + 0.58 = 1.14</div><div>output = (0.86, 1.14)</div></div>
+<p class="note">The new token's own key and value would be a fourth entry in a real model. It is left out here to keep the example small. Using the unrounded weights gives (0.856, 1.144), which also rounds to (0.86, 1.14).</p>
+
+<h3>Why the earlier numbers never change</h3>
+<p>A token can only look at tokens that came before it. Words that come later are hidden from it. This rule is called the causal mask. Because of it, the keys and values of "Sarah", "·asked" and "," are computed only from those three words. Adding new words after them does not change them. So the model can save them and reuse them. The saved store is the KV cache.</p>
+
+<h3>2. What exactly is stored (SmolLM2-135M)</h3>
+<p>For each token, the cache keeps a key and a value. The model has 30 layers, 3 key/value heads per layer, 64 numbers per key and 64 per value. Each number is stored as a 4-byte float32.</p>
+<div class="math"><div>2 (key and value) × 30 (layers) × 3 (heads) × 64 (numbers) × 4 (bytes) = 46,080 bytes per token</div><div>46,080 bytes ≈ 45 KB per token</div></div>
+<div class="math"><div>100 tokens: 46,080 × 100 = 4,608,000 bytes ≈ 4.6 MB</div><div>1,000 tokens: 46,080 × 1,000 = 46,080,000 bytes ≈ 46 MB</div><div>8,192 tokens (the maximum): 46,080 × 8,192 = 377,487,360 bytes ≈ 377 MB</div></div>
+<div class="figs">
+  <div><b>45 KB</b><span>stored per token</span></div>
+  <div><b>46 MB</b><span>for 1,000 tokens</span></div>
+  <div><b>377 MB</b><span>at the 8,192-token maximum</span></div>
+</div>
+
+<h3>3. How the live formatter uses the cache</h3>
+<ol class="steps">
+  <li><b>Formatted text so far is cached</b><p>Only the new tokens are run. When a new word arrives, it is 1 to 3 new tokens, which takes about 0.04 to 0.10 s. The whole text is not run again.</p></li>
+  <li><b>Probability lists for recent positions are kept</b><p>The model keeps the probability lists for the last 128 positions. If the formatter needs to go back to an earlier gap, those lists are already there, so the lookup costs nothing.</p></li>
+  <li><b>Revisions are cropped</b><p>Nemotron sometimes changes a word it has already given. The text is rolled back to the changed word, and the cache is cut ("cropped") at that same point. Only the new part is run again.</p></li>
+  <li><b>The gap search shares one copy of the context</b><p>The search makes up to 16 rows, one per candidate gap. All 16 continue the same context, so they share that context's keys and values (one copy). Each row stores only its own 1 to 2 new tokens, about 2 × 45 KB ≈ 90 KB per row. Without sharing, 16 rows × 1,000 tokens × 45 KB = 737 MB would be copied at every step. With sharing it is 46 MB once, plus 16 × 2 × 45 KB ≈ 1.4 MB.</p></li>
+  <li><b>Rescoring the best candidates is one batch</b><p>The 8 best candidates are rescored together in one pass of about 8 rows × 6 to 10 tokens, on top of the shared cache.</p></li>
+</ol>
+
+<h3>4. Measured times on this laptop</h3>
+<p>Machine: Intel i5-1235U CPU, 6 threads, SmolLM2-135M. These are the measured times, in seconds.</p>
+<div class="bars">
+  <div class="bar"><span class="lab">2,000 tokens, run everything again (no cache)</span><span class="track"><span class="fill" style="width:100%"></span></span><span class="val">4.5 s</span></div>
+  <div class="bar win"><span class="lab">2,000 tokens, add 3 new tokens with cache</span><span class="track"><span class="fill" style="width:2%"></span></span><span class="val">0.096 s</span></div>
+  <div class="bar win"><span class="lab">2,000 tokens, one beam step (16 rows × 1 token)</span><span class="track"><span class="fill" style="width:7%"></span></span><span class="val">0.31 s</span></div>
+  <div class="bar win"><span class="lab">2,000 tokens, rescore (9 rows × 8 tokens)</span><span class="track"><span class="fill" style="width:21%"></span></span><span class="val">0.96 s</span></div>
+</div>
+<p class="note">All bars use the same scale, where 4.5 s is 100%. The cached bars are small because the cached work is small.</p>
+<div class="scroll"><table>
+  <thead><tr><th>Context length</th><th class="num">Run everything (no cache)</th><th class="num">Add 3 new tokens (cache)</th><th class="num">One beam step (16 rows × 1 token)</th><th class="num">Rescore (9 rows × 8 tokens)</th></tr></thead>
+  <tbody>
+    <tr><td>15 tokens</td><td class="num">0.065 s</td><td class="num">—</td><td class="num">0.05 s</td><td class="num">0.14 s</td></tr>
+    <tr><td>100 tokens</td><td class="num">0.18 s</td><td class="num">0.048 s</td><td class="num">—</td><td class="num">—</td></tr>
+    <tr><td>500 tokens</td><td class="num">0.83 s</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>
+    <tr class="win"><td>1,000 tokens</td><td class="num">1.69 s</td><td class="num">0.067 s</td><td class="num">0.17 s</td><td class="num">0.43 s</td></tr>
+    <tr class="win"><td>2,000 tokens</td><td class="num">4.5 s</td><td class="num">0.096 s</td><td class="num">0.31 s</td><td class="num">0.96 s</td></tr>
+  </tbody>
+</table></div>
+<p>At 2,000 tokens (about 1,500 words, or about 10 minutes of speech), running everything again for each new word would take 4.5 s. Speech arrives at about 0.4 s per word. With the cache, the same new word takes about 0.1 s.</p>
+
+<h3>5. One word arriving: timeline (estimates, about 1,000 tokens of context)</h3>
+<ol class="steps">
+  <li><b>Stage 1 check: about 0.07 s</b><p>The quick first check on the new word.</p></li>
+  <li><b>If a search is needed</b><p>The context is already cached, so this step takes 0 s.</p></li>
+  <li><b>Search level 1: about 0.17 s</b><p>The first round of the gap search.</p></li>
+  <li><b>Search level 2: about 0.17 s</b><p>The second round of the gap search.</p></li>
+  <li><b>Rescoring: about 0.43 s</b><p>The 8 best candidates are rescored in one batch.</p></li>
+  <li><b>Worst case: about 0.8 s</b><p>0.07 + 0 + 0.17 + 0.17 + 0.43 = 0.84 s, which is about 0.8 s. Most gaps finish after Stage 1 and never reach the search.</p></li>
+</ol>
+<p class="note">These timings are estimates, not measurements of a single word. Averaged over a dictation, the estimate is about 0.25 s per word.</p>
+</div></section>

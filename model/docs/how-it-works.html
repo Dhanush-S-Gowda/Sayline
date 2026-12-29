@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the punctuator decides</title>
+<meta name="claude:search" content="A step-by-step explainer of a live dictation punctuator: speech is transcribed into words, and a small language model decides the punctuation, capitals, quotes, line breaks and numbered lists between them. It walks through tokens, probabilities and logarithms, a quick check at every gap, a beam search over punctuation, exact rescoring, and the key-value cache, with worked numbers and timings. Black and white pages with a mint accent, token chips, tables and bar charts.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b0b0b);--ink:light-dark(#0b0b0b,#f2f2f2);--soft:light-dark(#5b5b5b,#a9a9a9);--line:light-dark(#e4e4e4,#262626);--mint:#b8f5d0;--mint-ink:light-dark(#0b0b0b,#b8f5d0);--field:light-dark(#b8f5d0,#0b0b0b);--chip:light-dark(#f3f3f3,#181818);--alt:light-dark(#f6f6f4,#121212)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,system-ui,sans-serif;line-height:1.08;margin:0 0 .5em}
+h1{font-size:clamp(34px,5.2vw,54px);font-weight:700;letter-spacing:-.01em}
+h2{font-size:clamp(28px,3.6vw,40px);font-weight:700;margin-top:.2em}
+h3{font-size:21px;font-weight:700;margin-top:1.8em}
+p,li{max-width:70ch}
+a{color:inherit;text-decoration-color:var(--soft);text-underline-offset:3px}
+.band{padding-block:clamp(36px,5vw,72px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px));border-top:1px solid var(--line)}
+section.band:nth-of-type(even){background:var(--alt)}
+.wrap{max-width:1240px;margin:0 auto}
+.lead{font-size:19px;color:var(--ink)}
+.note{color:var(--soft);font-size:15px;border-left:3px solid var(--mint);padding-left:12px}
+pre,.scroll{overflow-x:auto}.scroll a{flex:none}code{overflow-wrap:anywhere}
+code,.math,.tok{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+/* token chips */
+.toks{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 18px;align-items:flex-start}
+.tok{display:inline-flex;flex-direction:column;align-items:center;background:var(--chip);border:1px solid var(--line);border-radius:6px;padding:3px 7px;font-size:14px;white-space:pre;line-height:1.35}
+.tok i{font-style:normal;font-size:11px;color:var(--soft);font-family:Inter,system-ui,sans-serif}
+.tok.p{background:var(--mint);color:#0b0b0b;border-color:#8fe3b4;font-weight:600}
+.tok.p i{color:#2c5a3f}
+/* formulas */
+.math{background:var(--chip);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:14px 0 20px;font-size:14.5px;overflow-x:auto}
+.math div{white-space:pre-wrap;padding:2px 0}
+/* tables */
+.scroll{margin:14px 0 22px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;font-size:14px;color:var(--soft)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.win td{background:color-mix(in srgb,var(--mint) 55%,transparent);color:light-dark(#0b0b0b,#f2f2f2)}
+:root[data-theme=dark] tr.win td{background:color-mix(in srgb,var(--mint) 22%,transparent)}
+tr.cut td{color:var(--soft);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--soft) 60%,transparent)}
+/* bars */
+.bars{display:grid;gap:8px;margin:14px 0 22px}
+.bar{display:grid;grid-template-columns:minmax(0,13em) minmax(0,1fr) 5.5em;gap:12px;align-items:center;font-size:15px}
+.bar .lab{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.bar .track{height:18px;background:var(--chip);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.bar .fill{display:block;height:100%;background:light-dark(#0b0b0b,#f2f2f2)}
+.bar.win .fill{background:var(--mint)}
+.bar .val{text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:600px){.bar{grid-template-columns:minmax(0,1fr) 4.5em}.bar .track{grid-column:1/-1;grid-row:2}}
+/* decisions, figures, columns, steps */
+.yes,.no{display:inline-block;border-radius:999px;padding:1px 10px;font-size:13.5px;font-weight:600;white-space:nowrap}
+.yes{background:var(--mint);color:#0b0b0b}
+.no{background:light-dark(#0b0b0b,#f2f2f2);color:light-dark(#fff,#0b0b0b)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:14px;margin:20px 0 26px}
+.figs>div{border-top:3px solid var(--ink);padding-top:10px}
+.figs b{display:block;font-family:"Space Grotesk",Inter,sans-serif;font-size:clamp(28px,3.4vw,38px);line-height:1.05}
+.figs span{color:var(--soft);font-size:14.5px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:clamp(18px,3vw,40px);align-items:start}
+.steps{padding-left:1.3em;display:grid;gap:12px}
+.steps li{padding-left:6px}
+.steps li b{font-family:"Space Grotesk",Inter,sans-serif;font-size:17.5px}
+.steps li p{margin:.25em 0 0}
+/* nav */
+nav.scroll{display:flex;gap:6px;padding:10px max(5vw,16px);background:var(--bg);border-bottom:1px solid var(--line);white-space:nowrap}
+nav.scroll a{text-decoration:none;font-size:14.5px;padding:10px 12px;border-radius:999px;border:1px solid var(--line);min-height:44px;display:inline-flex;align-items:center}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--mint);color:#0b0b0b;outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+/* hero */
+.hero{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));border-top:0;padding:0}
+.hero>div{padding:clamp(32px,5vw,72px) max(5vw,16px)}
+.hero .field{background:var(--field);color:light-dark(#0b0b0b,#b8f5d0);display:flex;flex-direction:column;justify-content:center;gap:18px}
+:root[data-theme=dark] .hero .field{border-left:1px solid #1f3a2b}
+.sent{font-family:"Space Grotesk",Inter,sans-serif;font-size:clamp(24px,3.2vw,36px);line-height:1.3;font-weight:500}
+.slot{font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;font-size:.9em;display:inline-block;min-width:2.6em;text-align:center;border:2px dashed currentColor;border-radius:8px;padding:0 .2em;margin:0 .1em}
+.slot.done{border-style:solid;background:light-dark(#0b0b0b,#b8f5d0);color:light-dark(#b8f5d0,#0b0b0b)}
+.hero .bars .fill{background:light-dark(#0b0b0b,#b8f5d0)}
+.hero .bars .bar.win .fill{background:light-dark(#0b0b0b,#b8f5d0)}
+.hero .bars .track{background:light-dark(#9fe6bc,#16251c);border-color:transparent}
+.hero .bars .bar:not(.win){opacity:.75}
+.hero p{max-width:60ch}
+/* flow diagram */
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;margin:22px 0 10px;list-style:none;padding:0}
+.flow li{border:1px solid var(--line);border-radius:10px;padding:14px;background:var(--bg);position:relative}
+.flow li b{display:block;font-family:"Space Grotesk",Inter,sans-serif;font-size:17px;margin-bottom:4px}
+.flow li.m{background:var(--mint);color:#0b0b0b;border-color:#8fe3b4}
+.flow li span{font-size:14.5px;color:inherit;opacity:.85}
+nav+.band{border-top:0}
+footer{padding:28px max(5vw,16px);color:var(--soft);font-size:14px;border-top:1px solid var(--line)}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="hero">
+  <div>
+    <h1>How the live punctuator decides every comma, quote and line break</h1>
+    <p class="lead">Nemotron hears the words. A small language model, SmolLM2-135M, decides everything between them: punctuation, capital letters, quotation marks, line breaks and list numbers. It never changes a word, only the gap before it.</p>
+    <p>This page follows one sentence through every step, with the numbers: what the model is given, the probabilities it returns, the quick check every gap gets, the search for gaps that need more than one mark, and how the cache keeps it fast enough for live speech.</p>
+    <p class="note">Numbers are illustrative, rounded from runs of SmolLM2-135M on an Intel i5-1235U laptop; where a value was measured it says so.</p>
+  </div>
+  <div class="field" aria-label="The gap being decided">
+    <div class="sent">Hi team, thanks for joining the call. Sarah asked<span class="slot done">, "</span>Can we make the phone number optional<span class="slot done">?"</span></div>
+    <div class="bars">
+      <div class="bar win"><span class="lab">, "Can</span><span class="track"><span class="fill" style="width:53%"></span></span><span class="val">53%</span></div>
+      <div class="bar"><span class="lab">, “Can</span><span class="track"><span class="fill" style="width:22%"></span></span><span class="val">22%</span></div>
+      <div class="bar"><span class="lab">: “Can</span><span class="track"><span class="fill" style="width:8%"></span></span><span class="val">8%</span></div>
+      <div class="bar"><span class="lab">: Can</span><span class="track"><span class="fill" style="width:6%"></span></span><span class="val">6%</span></div>
+      <div class="bar"><span class="lab">␣can (no mark)</span><span class="track"><span class="fill" style="width:1%"></span></span><span class="val">&lt;1%</span></div>
+    </div>
+    <p>The gap after "asked" gets four characters at once: a comma, a space, an opening quote and a capital C. The model chose them by scoring every option against the next four words.</p>
+  </div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+  <a href="#pipeline">The loop</a>
+  <a href="#tokens">Tokens and probabilities</a>
+  <a href="#stage1">Stage 1: quick check</a>
+  <a href="#stage2">Stage 2: gap search</a>
+  <a href="#multi">Several marks</a>
+  <a href="#kvcache">KV cache and timing</a>
+  <a href="#settings">All settings</a>
+</nav>
+
+<section class="band" id="pipeline"><div class="wrap">
+  <h2>Words arrive one at a time, and each gap is decided in two stages</h2>
+  <p class="lead">While you speak, Nemotron sends a growing list of words, about one every 0.4 seconds. The formatter keeps two things: the text it has already written, and the words it has heard but not yet placed.</p>
+  <ul class="flow">
+    <li><b>Microphone</b><span>16,000 sound samples per second go to Nemotron.</span></li>
+    <li><b>Nemotron</b><span>Turns sound into words. It adds its own punctuation, which is thrown away.</span></li>
+    <li><b>Clean words</b><span>"sarah asked can we make the phone number optional": no marks, its sentence-start capitals lowered. Names keep their capitals.</span></li>
+    <li class="m"><b>Stage 1: quick check</b><span>One model pass. A gap where a plain space clearly wins is done.</span></li>
+    <li class="m"><b>Stage 2: gap search</b><span>Only for unsure gaps. Tries every punctuation option against the next 4 words.</span></li>
+    <li><b>Screen</b><span>The written text, with words not yet placed shown in grey.</span></li>
+  </ul>
+  <div class="cols">
+    <div>
+      <h3>What is written, and when</h3>
+      <p>Only one gap is decided at a time, from left to right. Stage 2 writes the chosen gap and the one word after it, then everything after that goes back to Stage 1. A gap waits for four words of right context, unless you pause for 1.2 seconds or press Stop, in which case it decides with the words it has.</p>
+      <p>If Nemotron changes a word it already sent (it sometimes corrects itself), the written text is cut back to that word and redone from there.</p>
+    </div>
+    <div>
+      <h3>What the formatter cannot do</h3>
+      <ul>
+        <li>Change, add or drop words. The only exception: a spoken number word at the start of a line can be written as a list number ("one" → "1.").</li>
+        <li>See further than four words ahead when it decides a gap.</li>
+        <li>Fix words Nemotron misheard.</li>
+      </ul>
+    </div>
+  </div>
+</div></section>
+<section class="band" id="tokens"><div class="wrap">
+<h2>The model reads tokens and returns a probability for every possible next token</h2>
+<p class="lead">The language model never sees our instructions or the speech recogniser's punctuation. It sees one thing: the text we have already decided, cut into small pieces called tokens. For each position it answers one question: "what token probably comes next?"</p>
+
+<h3>The context, split into tokens</h3>
+<p>The model is SmolLM2-135M, a small base model with 135 million learned numbers (weights). It runs on the laptop CPU. Its vocabulary holds 49,152 tokens. A token is a piece of text: a whole word with its leading space, a word piece, or a punctuation mark. The input always starts with a special start token, <code>&lt;|endoftext|&gt;</code>, followed by all the formatted text since you pressed Start (up to 8,192 tokens, about 6,000 words). Nothing else is added.</p>
+<p>Our running example. Formatted so far: <b>Hi team, thanks for joining the call. Sarah asked</b>. Pending words from the speech recogniser: <b>can we make the phone number optional</b>.</p>
+<div class="toks">
+<span class="tok p">&lt;|endoftext|&gt;<i>0</i></span>
+<span class="tok">Hi<i>9812</i></span>
+<span class="tok">·team<i>1503</i></span>
+<span class="tok p">,<i>28</i></span>
+<span class="tok">·thanks<i>4352</i></span>
+<span class="tok">·for<i>337</i></span>
+<span class="tok">·joining<i>6741</i></span>
+<span class="tok">·the<i>260</i></span>
+<span class="tok">·call<i>1190</i></span>
+<span class="tok p">.<i>30</i></span>
+<span class="tok">·Sarah<i>7208</i></span>
+<span class="tok">·asked<i>2937</i></span>
+</div>
+<p class="note">The token ids here are illustrative (made up but plausible). The real ones come from the model's tokenizer. The dot <b>·</b> marks a space. The space belongs to the start of the next word: the token is " thanks", not "thanks". So a comma is its own token with no space in front, and the next word brings its own space.</p>
+<p>Punctuation and whitespace can be tokens too: <span class="tok p">,</span> <span class="tok p">.</span> <span class="tok p">?</span> <span class="tok p">⏎</span> (one newline) <span class="tok p">⏎⏎</span> (blank line) and even combined pieces like <span class="tok p">, "</span>.</p>
+
+<h3>What comes out</h3>
+<p>At each position the model outputs 49,152 numbers, one probability for each token in the vocabulary. They add up to 1 (100%). It gives this for every position of the input in a single pass. Here is the output at the position after "asked" (illustrative):</p>
+<div class="bars">
+<div class="bar win"><span class="lab">","</span><span class="track"><span class="fill" style="width:31%"></span></span><span class="val">31%</span></div>
+<div class="bar"><span class="lab">"·if"</span><span class="track"><span class="fill" style="width:9%"></span></span><span class="val">9%</span></div>
+<div class="bar"><span class="lab">"·me"</span><span class="track"><span class="fill" style="width:8%"></span></span><span class="val">8%</span></div>
+<div class="bar"><span class="lab">"·them"</span><span class="track"><span class="fill" style="width:6%"></span></span><span class="val">6%</span></div>
+<div class="bar"><span class="lab">":"</span><span class="track"><span class="fill" style="width:5%"></span></span><span class="val">5%</span></div>
+<div class="bar"><span class="lab">"·the"</span><span class="track"><span class="fill" style="width:4%"></span></span><span class="val">4%</span></div>
+<div class="bar"><span class="lab">"."</span><span class="track"><span class="fill" style="width:3%"></span></span><span class="val">3%</span></div>
+<div class="bar"><span class="lab">"·can"</span><span class="track"><span class="fill" style="width:0.4%"></span></span><span class="val">0.4%</span></div>
+</div>
+<div class="scroll"><table>
+<thead><tr><th>Next token</th><th class="num">Probability</th></tr></thead>
+<tbody>
+<tr class="win"><td>","</td><td class="num">31%</td></tr>
+<tr><td>" if"</td><td class="num">9%</td></tr>
+<tr><td>" me"</td><td class="num">8%</td></tr>
+<tr><td>" them"</td><td class="num">6%</td></tr>
+<tr><td>":"</td><td class="num">5%</td></tr>
+<tr><td>" the"</td><td class="num">4%</td></tr>
+<tr><td>"."</td><td class="num">3%</td></tr>
+<tr><td>" can"</td><td class="num">0.4%</td></tr>
+<tr><td>all other 49,000+ tokens together</td><td class="num">33.6%</td></tr>
+<tr><td><b>Total</b></td><td class="num"><b>100%</b></td></tr>
+</tbody></table></div>
+<p>Read it like this: after "Sarah asked", the model thinks a comma is the most likely next token (31%). It finds the plain word " can" unlikely (0.4%), because people usually write a comma or a word like "if" or "me" there.</p>
+<div class="figs">
+<div><b>49,152</b><span>probabilities per position</span></div>
+<div><b>100%</b><span>they always add up to</span></div>
+<div><b>8,192</b><span>max tokens of context</span></div>
+</div>
+
+<h3>Several tokens in a row: multiply the probabilities</h3>
+<p>To score a sequence of tokens we multiply. Each token's probability is conditioned on everything before it. Example: how likely is the two-token sequence <span class="tok p">,</span><span class="tok">·can</span> after "asked"?</p>
+<div class="math">
+<div>P(", can") = P(",") × P("·can" | ",")</div>
+<div>= 0.31 × 0.05 = 0.0155</div>
+</div>
+<p>The 0.05 is the model's own answer at the position after the comma: "given that a comma just came, how likely is " can"?" (illustrative). Notice it differs from the 0.4% we saw without the comma.</p>
+<p>Multiplying many small numbers gives tiny results, so the code uses natural logarithms (ln) and adds them instead. The rule is ln(a × b) = ln a + ln b. The unit is called "nats".</p>
+<div class="math">
+<div>ln P(", can") = ln 0.31 + ln 0.05</div>
+<div>= −1.17 + (−3.00) = −4.17</div>
+<div>check: ln 0.0155 = −4.17 ✓</div>
+</div>
+<div class="cols">
+<div>
+<h3>Probability to ln</h3>
+<div class="scroll"><table>
+<thead><tr><th>Probability</th><th class="num">ln</th></tr></thead>
+<tbody>
+<tr><td>1 (100%)</td><td class="num">0</td></tr>
+<tr><td>0.5</td><td class="num">−0.69</td></tr>
+<tr><td>0.1</td><td class="num">−2.30</td></tr>
+<tr><td>0.01</td><td class="num">−4.61</td></tr>
+<tr><td>0.001</td><td class="num">−6.91</td></tr>
+</tbody></table></div>
+<p>A bigger (less negative) ln means a more likely token.</p>
+</div>
+<div>
+<h3>Difference in nats to "times more likely"</h3>
+<div class="scroll"><table>
+<thead><tr><th>Difference</th><th class="num">Times more likely (e<sup>d</sup>)</th></tr></thead>
+<tbody>
+<tr><td>0.5 nats</td><td class="num">1.65×</td></tr>
+<tr><td>1 nat</td><td class="num">2.7×</td></tr>
+<tr><td>2.3 nats</td><td class="num">10×</td></tr>
+<tr><td>4.6 nats</td><td class="num">100×</td></tr>
+</tbody></table></div>
+<p>Subtracting two ln values is the same as dividing the probabilities.</p>
+</div>
+</div>
+<h3>Shares</h3>
+<p>When we compare a few candidates, a candidate's "share" is its probability divided by the sum over the candidates being compared, so the shares add to 100%. Example: if two candidates have probabilities 0.0155 and 0.0005, the sum is 0.0160, and the shares are 96.9% and 3.1%.</p>
+</div></section>
+
+<section class="band" id="stage1"><div class="wrap">
+<h2>Stage 1 settles easy gaps with one quick pass and sends doubtful gaps to Stage 2</h2>
+<p class="lead">Most gaps between words need nothing but a space. Stage 1 finds those cheaply: one forward pass over the whole text, then a simple comparison at each gap.</p>
+
+<h3>What runs</h3>
+<p>One forward pass over the formatted text plus the raw pending words, joined by single spaces:</p>
+<div class="math"><div>…Sarah asked can we make the phone number optional</div></div>
+<p>Remember that the model gives probabilities for every position in one pass. So from this single pass we get, at every gap, the probability of the plain next word (with its space) and the probability of every punctuation token.</p>
+
+<h3>The rule</h3>
+<div class="math">
+<div>margin = ln P(plain word) − ln P(best punctuation token)</div>
+</div>
+<ul>
+<li>If margin ≥ 0.5 (the plain word is at least 1.65× as likely as the best punctuation token): <span class="yes">accept space</span>. No more work for this gap.</li>
+<li>Otherwise: <span class="no">send to Stage 2</span>. We stop here. Gaps after it wait, because their context depends on what Stage 2 writes.</li>
+</ul>
+
+<h3>First pass, on our example</h3>
+<div class="scroll"><table>
+<thead><tr><th>Gap</th><th class="num">ln P(plain word)</th><th class="num">ln P(best punctuation)</th><th class="num">Margin</th><th>Decision</th></tr></thead>
+<tbody>
+<tr class="win"><td>asked | can</td><td class="num">−5.52 (0.4%)</td><td class="num">−1.17 (31%, ",")</td><td class="num">−4.35</td><td><span class="no">send to Stage 2</span></td></tr>
+<tr><td>can | we … and so on</td><td class="num" colspan="4">not decided yet: these gaps wait</td></tr>
+</tbody></table></div>
+<p>Check the arithmetic: −5.52 − (−1.17) = −4.35. The margin is far below 0.5, and negative: the comma is e<sup>4.35</sup> ≈ 78× more likely than the plain word. So this gap goes to Stage 2, which works out what exactly to write there (here: <code>, "Can</code>).</p>
+<p class="note">Nothing after this gap is decided yet. The probabilities for later gaps in this pass were computed as if "asked can we make…" were written with no comma and no capital. Once Stage 2 changes the text, those numbers are out of date, so we throw them away and run a second pass.</p>
+
+<h3>Second pass, after Stage 2 wrote <code>, "Can</code></h3>
+<p>The text is now <code>…Sarah asked, "Can</code> + <code>we make the phone number optional</code>. We run Stage 1 again from the new text onward. This pass only needs to process the new tokens, because everything before them is cached (see the <a href="#kvcache">KV cache section</a>).</p>
+<div class="scroll"><table>
+<thead><tr><th>Gap</th><th class="num">ln P(plain word)</th><th class="num">ln P(best punctuation)</th><th class="num">Margin</th><th>Decision</th></tr></thead>
+<tbody>
+<tr><td>Can | we</td><td class="num">−0.9 (41%)</td><td class="num">−4.8 (0.8%)</td><td class="num">+3.9</td><td><span class="yes">accept space</span></td></tr>
+<tr><td>we | make</td><td class="num">−1.4 (25%)</td><td class="num">−6.5 (0.15%)</td><td class="num">+5.1</td><td><span class="yes">accept space</span></td></tr>
+<tr><td>make | the</td><td class="num">−0.6 (55%)</td><td class="num">−6.6 (0.14%)</td><td class="num">+6.0</td><td><span class="yes">accept space</span></td></tr>
+<tr><td>the | phone</td><td class="num">−2.1 (12%)</td><td class="num">−6.3 (0.18%)</td><td class="num">+4.2</td><td><span class="yes">accept space</span></td></tr>
+<tr><td>phone | number</td><td class="num">−0.2 (82%)</td><td class="num">−7.5 (0.06%)</td><td class="num">+7.3</td><td><span class="yes">accept space</span></td></tr>
+<tr><td>number | optional</td><td class="num">−2.8 (6%)</td><td class="num">−8.4 (0.02%)</td><td class="num">+5.6</td><td><span class="yes">accept space</span></td></tr>
+</tbody></table></div>
+<p>All six margins are far above 0.5, so all six gaps are accepted as plain spaces. Example: for "Can | we", −0.9 − (−4.8) = +3.9, which is e<sup>3.9</sup> ≈ 49× more likely. The result so far: <b>Hi team, thanks for joining the call. Sarah asked, "Can we make the phone number optional</b>. The closing question mark and quote come later, when the sentence ends (the later sections explain how).</p>
+
+<h3>Why this check is safe</h3>
+<p>Punctuation between two words can be one token (",") or several in a row (",", then a quote mark, then a newline, and so on). Each extra token multiplies the probability by a number that is at most 1, so it can only keep it the same or make it smaller. That means a longer punctuation sequence is never more likely than its first token alone.</p>
+<div class="math">
+<div>P(", then ⏎") = P(",") × P("⏎" | ",") ≤ P(",")</div>
+<div>example: 0.31 × 0.2 = 0.062 ≤ 0.31</div>
+</div>
+<p>So if the plain word already beats the single best punctuation token by a clear margin, no longer punctuation sequence can beat it in this approximation, and we can skip the expensive search.</p>
+<p class="note">The limit: this check looks only at the next token. It does not look at the words after the gap. A comma might make the following words much more natural, even though the comma itself looks unlikely right now. That is why the margin has a safety buffer (0.5 nats) and why gaps that are not clearly plain go to Stage 2, which does look further.</p>
+
+<h3>How much work it saves</h3>
+<div class="figs">
+<div><b>40–60%</b><span>of gaps in typical dictation are settled by this check</span></div>
+<div><b>1</b><span>forward pass settles all of them at once</span></div>
+</div>
+<p>The rest go to Stage 2, one at a time, from the first doubtful gap onward.</p>
+</div></section>
+<section class="band" id="stage2"><div class="wrap">
+<h2>Stage 2: searching for the best gap</h2>
+<p class="lead">Stage 1 flagged one gap as uncertain: "Sarah asked | can". Stage 2 now tries many possible gaps, scores each one with the model, and picks the winner. This section follows the search one step at a time.</p>
+
+<h3>Step 1: wait for the right context</h3>
+<p>To judge a gap, the model needs to see what comes after it. So Stage 2 waits until it has heard the next 4 words: the word right after the gap plus 3 more. They are used raw: lowercase, no punctuation.</p>
+<div class="toks"><span class="tok">·can</span><span class="tok">·we</span><span class="tok">·make</span><span class="tok">·the</span></div>
+<p class="note">If the speaker pauses for 1.2 seconds, or presses Stop, it does not wait any longer and uses the words it has.</p>
+
+<h3>Step 2: build the word endings</h3>
+<p>The words after the gap might need a capital letter once a period or quote is inserted. The model also decides whether the space goes before the word, so each version is tried with and without a leading space. That gives 4 endings:</p>
+<div class="scroll"><table><thead><tr><th>#</th><th>Ending text</th><th>Why</th></tr></thead><tbody>
+<tr><td class="num">1</td><td><span class="tok">·can</span> we make the</td><td>as heard, leading space</td></tr>
+<tr><td class="num">2</td><td><span class="tok">can</span> we make the</td><td>as heard, no leading space</td></tr>
+<tr><td class="num">3</td><td><span class="tok">·Can</span> we make the</td><td>first letter flipped to capital, leading space</td></tr>
+<tr><td class="num">4</td><td><span class="tok">Can</span> we make the</td><td>first letter flipped, no leading space</td></tr>
+</tbody></table></div>
+<ul>
+<li>The word "I" is always written as a capital.</li>
+<li>If the first word is a number word (one, two, ... ten; first ... tenth; firstly ... fifthly; or "and three"), one more ending is added: the list style, such as "1. The pricing page". It is allowed only right after a line break (see the numbered list example in the next section).</li>
+</ul>
+
+<h3>Step 3: the gap tokens</h3>
+<p>A gap is built from tokens that are made only of punctuation, symbols, spaces and line breaks. There are about 1,170 of them, for example:</p>
+<div class="toks"><span class="tok p">,</span><span class="tok p">.</span><span class="tok p">!</span><span class="tok p">?</span><span class="tok p">:</span><span class="tok p">;</span><span class="tok p">·"</span><span class="tok p">"</span><span class="tok p">“</span><span class="tok p">”</span><span class="tok p">‘</span><span class="tok p">’</span><span class="tok p">(</span><span class="tok p">)</span><span class="tok p">-</span><span class="tok p">–</span><span class="tok p">—</span><span class="tok p">…</span><span class="tok p">⏎</span><span class="tok p">⏎⏎</span></div>
+<p>Two rules keep the list sensible. Digits are allowed only right after a line break (for numbered lists). And no spaces are allowed right after a line break, so there is no indenting.</p>
+<div class="figs"><div><b>1,170</b><span>gap tokens to try</span></div><div><b>4</b><span>endings</span></div><div><b>2</b><span>gap tokens at most (live setting)</span></div><div><b>16</b><span>rows kept per level</span></div></div>
+
+<h3>Step 4: beam search</h3>
+<p>Trying every pair of gap tokens times every ending would be 1,170 &times; 1,170 &times; 4, which is over 5 million combinations. The beam search avoids that by keeping only the 16 best rows at each level ("beam 16"). All scores below are natural logs of probabilities (nats). Higher (closer to 0) is better.</p>
+
+<h3>Level 0: an empty gap</h3>
+<p>The simplest option is no punctuation at all. For each ending, the score is ln P(first token of the ending), given the text before the gap.</p>
+<div class="scroll"><table><thead><tr><th>Ending's first token</th><th>Score (nats)</th><th>Probability</th></tr></thead><tbody>
+<tr class="win"><td><span class="tok">·can</span></td><td class="num">&minus;5.52</td><td class="num">0.4%</td></tr>
+<tr><td><span class="tok">·Can</span></td><td class="num">&minus;9.10</td><td class="num">0.01%</td></tr>
+</tbody></table></div>
+<p>The best complete candidate so far is "·can" at &minus;5.52. This number is the one to beat.</p>
+
+<h3>Level 1: try every single gap token</h3>
+<p>Now every one of the ~1,170 gap tokens is tried right after "asked". The score of a gap is simply ln P(token | text so far). We sort, keep the top 16, and then apply the margin rule: a row is dropped if its score is already more than 8 nats below the best complete candidate so far ("margin 8").</p>
+<div class="scroll"><table><thead><tr><th>Rank</th><th>Gap token</th><th>Score (nats)</th><th>Probability</th><th>Status</th></tr></thead><tbody>
+<tr class="win"><td class="num">1</td><td><span class="tok p">,</span></td><td class="num">&minus;1.17</td><td class="num">31%</td><td>kept</td></tr>
+<tr><td class="num">2</td><td><span class="tok p">:</span></td><td class="num">&minus;3.00</td><td class="num">5.0%</td><td>kept</td></tr>
+<tr><td class="num">3</td><td><span class="tok p">.</span></td><td class="num">&minus;3.51</td><td class="num">3.0%</td><td>kept</td></tr>
+<tr><td class="num">4</td><td><span class="tok p">·"</span></td><td class="num">&minus;4.20</td><td class="num">1.5%</td><td>kept</td></tr>
+<tr><td class="num">5</td><td><span class="tok p">;</span></td><td class="num">&minus;5.30</td><td class="num">0.5%</td><td>kept</td></tr>
+<tr><td class="num">6</td><td><span class="tok p">·-</span></td><td class="num">&minus;5.60</td><td class="num">0.4%</td><td>kept</td></tr>
+<tr><td class="num">7</td><td><span class="tok p">...</span></td><td class="num">&minus;6.0</td><td class="num">0.25%</td><td>kept</td></tr>
+<tr><td class="num">8</td><td><span class="tok p">!</span></td><td class="num">&minus;6.3</td><td class="num">0.18%</td><td>kept</td></tr>
+<tr><td class="num">9</td><td><span class="tok p">?</span></td><td class="num">&minus;6.4</td><td class="num">0.17%</td><td>kept</td></tr>
+<tr><td class="num">10</td><td><span class="tok p">,"</span></td><td class="num">&minus;6.9</td><td class="num">0.10%</td><td>kept</td></tr>
+<tr><td class="num">11 to 15</td><td colspan="1">five more tokens</td><td class="num">&minus;7.1 to &minus;9.8</td><td class="num">under 0.08%</td><td>kept</td></tr>
+<tr class="cut"><td class="num">16</td><td><span class="tok p">·(</span></td><td class="num">&minus;12.4</td><td class="num">0.0004%</td><td>dropped: more than 8 nats below best</td></tr>
+</tbody></table></div>
+<p>For the margin rule, the best complete candidate after the next step is "," + "·can" at &minus;3.47 (shown below), so the cutoff is &minus;3.47 &minus; 8 = &minus;11.47. The row at rank 16 falls below it. The same rule applies to every row at every level.</p>
+<p class="note">Why dropping is safe: adding another token multiplies the probability by a number that is at most 1, so the ln score can only go down as a gap gets longer. A row that is already far behind can never catch up.</p>
+
+<h3>"Stop here" for each kept gap</h3>
+<p>For each kept gap we also ask: what if the gap ends right here and the words follow? The quick approximate score is:</p>
+<div class="math"><div>approx score = ln P(gap) + ln P(first token of ending | gap)</div></div>
+<p>Example, gap "," followed by the ending "·can":</p>
+<div class="math"><div>&minus;1.17 + (&minus;2.30) = &minus;3.47</div></div>
+<p>Only the first token of the ending is used here. The remaining three words are added later in the exact rescoring, which is why this is only an approximation.</p>
+
+<h3>Level 2: extend every row by one more token</h3>
+<p>Each of the 16 rows is extended by every gap token again: 16 &times; 1,170 &asymp; 18,700 options. We keep the top 16 by score. Here is a piece of the beam as a tree (scores in nats):</p>
+<ul>
+<li><span class="tok p">,</span> &minus;1.17 (level 1, kept)
+<ul>
+<li><span class="tok p">,</span><span class="tok p">·"</span> &minus;1.17 + (&minus;1.90) = <b>&minus;3.07</b> (level 2, kept)
+<ul><li>stop here + <span class="tok">Can</span> (&minus;1.25): <b>&minus;4.32</b></li></ul></li>
+<li><span class="tok p">,</span><span class="tok p">·“</span> &minus;1.17 + (&minus;2.20) = &minus;3.37 (kept)
+<ul><li>stop here + <span class="tok">Can</span> (&minus;1.30): &minus;4.67</li></ul></li>
+<li><span class="tok p">,</span><span class="tok p">;</span> &minus;1.17 + (&minus;9.2) = &minus;10.37 (below rank 16, dropped)</li>
+</ul></li>
+<li><span class="tok p">:</span> &minus;3.00 (level 1, kept)
+<ul>
+<li><span class="tok p">:</span><span class="tok p">·“</span> &minus;3.00 + (&minus;2.35) = &minus;5.35 (kept)</li>
+<li><span class="tok p">:</span><span class="tok p">·"</span> &minus;3.00 + (&minus;2.60) = &minus;5.60 (kept)</li>
+</ul></li>
+<li><span class="tok p">.</span> &minus;3.51 (level 1, kept)
+<ul><li><span class="tok p">.</span><span class="tok p">·Can</span> as an ending: &minus;3.51 + (&minus;1.50) = &minus;5.01</li></ul></li>
+<li><span class="tok p">·(</span> &minus;12.4 (dropped at level 1; none of its children are ever tried)</li>
+</ul>
+<p>The search stops at 2 gap tokens, so there is no level 3.</p>
+
+<h3>Step 5: exact rescoring of the best 8</h3>
+<p>The approximate scores only looked at the first token of the ending. Now the 8 best distinct texts (by approximate score) are rescored exactly, in one batched pass through the model. Every token of the gap and all 4 words is scored, each one given everything before it, and the ln values are added:</p>
+<div class="math"><div>total = ln P(gap token 1) + ln P(gap token 2 | ...) + ln P(word 1 | ...) + ... + ln P(word 4 | ...)</div></div>
+<p>Per-token tables for the top 4:</p>
+<div class="cols"><div>
+<p><b>A: <span class="tok p">,</span><span class="tok p">·"</span><span class="tok">Can</span><span class="tok">·we</span><span class="tok">·make</span><span class="tok">·the</span></b></p>
+<div class="scroll"><table><thead><tr><th>Token</th><th>ln P</th><th>Running total</th></tr></thead><tbody>
+<tr><td><span class="tok p">,</span></td><td class="num">&minus;1.17</td><td class="num">&minus;1.17</td></tr>
+<tr><td><span class="tok p">·"</span></td><td class="num">&minus;1.90</td><td class="num">&minus;3.07</td></tr>
+<tr><td><span class="tok">Can</span></td><td class="num">&minus;1.25</td><td class="num">&minus;4.32</td></tr>
+<tr><td><span class="tok">·we</span></td><td class="num">&minus;2.10</td><td class="num">&minus;6.42</td></tr>
+<tr><td><span class="tok">·make</span></td><td class="num">&minus;4.58</td><td class="num">&minus;11.00</td></tr>
+<tr class="win"><td><span class="tok">·the</span></td><td class="num">&minus;3.20</td><td class="num"><b>&minus;14.20</b></td></tr>
+</tbody></table></div>
+</div><div>
+<p><b>B: <span class="tok p">,</span><span class="tok p">·“</span><span class="tok">Can</span><span class="tok">·we</span><span class="tok">·make</span><span class="tok">·the</span></b></p>
+<div class="scroll"><table><thead><tr><th>Token</th><th>ln P</th><th>Running total</th></tr></thead><tbody>
+<tr><td><span class="tok p">,</span></td><td class="num">&minus;1.17</td><td class="num">&minus;1.17</td></tr>
+<tr><td><span class="tok p">·“</span></td><td class="num">&minus;2.20</td><td class="num">&minus;3.37</td></tr>
+<tr><td><span class="tok">Can</span></td><td class="num">&minus;1.30</td><td class="num">&minus;4.67</td></tr>
+<tr><td><span class="tok">·we</span></td><td class="num">&minus;2.25</td><td class="num">&minus;6.92</td></tr>
+<tr><td><span class="tok">·make</span></td><td class="num">&minus;4.80</td><td class="num">&minus;11.72</td></tr>
+<tr><td><span class="tok">·the</span></td><td class="num">&minus;3.36</td><td class="num"><b>&minus;15.08</b></td></tr>
+</tbody></table></div>
+</div></div>
+<div class="cols"><div>
+<p><b>C: <span class="tok p">:</span><span class="tok p">·“</span><span class="tok">Can</span><span class="tok">·we</span><span class="tok">·make</span><span class="tok">·the</span></b></p>
+<div class="scroll"><table><thead><tr><th>Token</th><th>ln P</th><th>Running total</th></tr></thead><tbody>
+<tr><td><span class="tok p">:</span></td><td class="num">&minus;3.00</td><td class="num">&minus;3.00</td></tr>
+<tr><td><span class="tok p">·“</span></td><td class="num">&minus;2.35</td><td class="num">&minus;5.35</td></tr>
+<tr><td><span class="tok">Can</span></td><td class="num">&minus;1.40</td><td class="num">&minus;6.75</td></tr>
+<tr><td><span class="tok">·we</span></td><td class="num">&minus;2.00</td><td class="num">&minus;8.75</td></tr>
+<tr><td><span class="tok">·make</span></td><td class="num">&minus;4.40</td><td class="num">&minus;13.15</td></tr>
+<tr><td><span class="tok">·the</span></td><td class="num">&minus;2.94</td><td class="num"><b>&minus;16.09</b></td></tr>
+</tbody></table></div>
+</div><div>
+<p><b>D: <span class="tok p">:</span><span class="tok">·Can</span><span class="tok">·we</span><span class="tok">·make</span><span class="tok">·the</span></b></p>
+<div class="scroll"><table><thead><tr><th>Token</th><th>ln P</th><th>Running total</th></tr></thead><tbody>
+<tr><td><span class="tok p">:</span></td><td class="num">&minus;3.00</td><td class="num">&minus;3.00</td></tr>
+<tr><td><span class="tok">·Can</span></td><td class="num">&minus;3.50</td><td class="num">&minus;6.50</td></tr>
+<tr><td><span class="tok">·we</span></td><td class="num">&minus;2.10</td><td class="num">&minus;8.60</td></tr>
+<tr><td><span class="tok">·make</span></td><td class="num">&minus;4.58</td><td class="num">&minus;13.18</td></tr>
+<tr><td><span class="tok">·the</span></td><td class="num">&minus;3.20</td><td class="num"><b>&minus;16.38</b></td></tr>
+</tbody></table></div>
+</div></div>
+<p class="note">Notice that ", can" looked best by the approximate score (&minus;3.47, better than A's &minus;4.32). Exact rescoring changes the order: after ", can" the next words "we make the" are unlikely (&minus;2.90, &minus;5.60, &minus;4.59), so its exact total falls to &minus;16.56. This is exactly why the approximate scores are only used to pick 8 finalists.</p>
+
+<h3>Totals and shares</h3>
+<p>The model's total for each candidate is ln P. To turn totals into shares, take e to the power of each total and divide by the sum over all 8:</p>
+<div class="math"><div>share<sub>i</sub> = e<sup>total<sub>i</sub></sup> / (e<sup>total<sub>1</sub></sup> + e<sup>total<sub>2</sub></sup> + ... + e<sup>total<sub>8</sub></sup>)</div><div>Dividing top and bottom by e<sup>&minus;14.20</sup> makes it easy: relative<sub>i</sub> = e<sup>(total<sub>i</sub> + 14.20)</sup></div></div>
+<div class="scroll"><table><thead><tr><th>Candidate</th><th>Total (nats)</th><th>Difference from A</th><th>Relative size e<sup>diff</sup></th><th>Share</th></tr></thead><tbody>
+<tr class="win"><td><span class="tok p">,</span><span class="tok p">·"</span><span class="tok">Can we make the</span></td><td class="num">&minus;14.20</td><td class="num">0.00</td><td class="num">1.000</td><td class="num">53%</td></tr>
+<tr><td><span class="tok p">,</span><span class="tok p">·“</span><span class="tok">Can we make the</span></td><td class="num">&minus;15.08</td><td class="num">&minus;0.88</td><td class="num">0.415</td><td class="num">22%</td></tr>
+<tr><td><span class="tok p">:</span><span class="tok p">·“</span><span class="tok">Can we make the</span></td><td class="num">&minus;16.09</td><td class="num">&minus;1.89</td><td class="num">0.151</td><td class="num">8%</td></tr>
+<tr><td><span class="tok p">:</span><span class="tok">·Can we make the</span></td><td class="num">&minus;16.38</td><td class="num">&minus;2.18</td><td class="num">0.113</td><td class="num">6%</td></tr>
+<tr><td><span class="tok p">,</span><span class="tok">·can we make the</span></td><td class="num">&minus;16.56</td><td class="num">&minus;2.36</td><td class="num">0.094</td><td class="num">5%</td></tr>
+<tr><td><span class="tok p">.</span><span class="tok">·Can we make the</span></td><td class="num">&minus;16.78</td><td class="num">&minus;2.58</td><td class="num">0.076</td><td class="num">4%</td></tr>
+<tr><td><span class="tok p">:</span><span class="tok p">·"</span><span class="tok">Can we make the</span></td><td class="num">&minus;17.48</td><td class="num">&minus;3.28</td><td class="num">0.038</td><td class="num">2%</td></tr>
+<tr><td><span class="tok p">;</span><span class="tok">·Can we make the</span></td><td class="num">&minus;18.86</td><td class="num">&minus;4.66</td><td class="num">0.009</td><td class="num">under 1%</td></tr>
+<tr><td><b>Sum</b></td><td></td><td></td><td class="num"><b>1.896</b></td><td class="num"><b>100%</b></td></tr>
+</tbody></table></div>
+<p>Check for the winner: 1.000 &divide; 1.896 = 0.527, which is 53%. For the second: 0.415 &divide; 1.896 = 0.219, which is 22%.</p>
+<div class="bars">
+<div class="bar win"><span class="lab">, "Can we make the</span><span class="track"><span class="fill" style="width:53%"></span></span><span class="val">53%</span></div>
+<div class="bar"><span class="lab">, “Can we make the</span><span class="track"><span class="fill" style="width:22%"></span></span><span class="val">22%</span></div>
+<div class="bar"><span class="lab">: “Can we make the</span><span class="track"><span class="fill" style="width:8%"></span></span><span class="val">8%</span></div>
+<div class="bar"><span class="lab">: Can we make the</span><span class="track"><span class="fill" style="width:6%"></span></span><span class="val">6%</span></div>
+<div class="bar"><span class="lab">, can we make the</span><span class="track"><span class="fill" style="width:5%"></span></span><span class="val">5%</span></div>
+<div class="bar"><span class="lab">. Can we make the</span><span class="track"><span class="fill" style="width:4%"></span></span><span class="val">4%</span></div>
+<div class="bar"><span class="lab">: "Can we make the</span><span class="track"><span class="fill" style="width:2%"></span></span><span class="val">2%</span></div>
+</div>
+<p>The shares are only among these 8 candidates. The straight quote, the curly quote and the colon are all plausible, and the model is simply more sure about the comma and straight quote here.</p>
+
+<h3>Step 6: the same text can be split into tokens in two ways</h3>
+<p>One piece of text can be cut into tokens in more than one way. A blank line before a word or number is the main case:</p>
+<ul>
+<li>The tokenizer always splits a blank line into two tokens: <span class="tok p">⏎</span><span class="tok p">⏎</span>.</li>
+<li>But when the model writes a list itself, it writes the blank line as one token, <span class="tok p">⏎⏎</span>, before a number.</li>
+</ul>
+<p>The text is identical, but the probability is different, because the model learned the second form. So each candidate is scored both ways (the tokenizer's split, and the tokens the search itself followed), and the two probabilities are <b>added</b>, because either path produces the same text.</p>
+<p>Real measurement: "...1. Saving is a habit." + blank line + "2":</p>
+<div class="scroll"><table><thead><tr><th>Split</th><th>Tokens</th><th>ln P</th><th>P</th></tr></thead><tbody>
+<tr><td>tokenizer's</td><td><span class="tok p">⏎</span><span class="tok p">⏎</span><span class="tok">2</span></td><td class="num">&minus;14.19</td><td class="num">0.00000069</td></tr>
+<tr class="win"><td>model's own</td><td><span class="tok p">⏎⏎</span><span class="tok">2</span></td><td class="num">&minus;4.63</td><td class="num">0.00975</td></tr>
+</tbody></table></div>
+<div class="math"><div>P = e<sup>&minus;14.19</sup> + e<sup>&minus;4.63</sup> = 0.00000069 + 0.00975 = 0.00976</div><div>ln 0.00976 &asymp; &minus;4.63</div></div>
+<p>The first path is about 14,000 times less likely, so it barely changes the total. Without this step, a candidate with a blank line would be unfairly punished for being split the "unnatural" way.</p>
+
+<h3>Step 7: commit only the gap and the first word</h3>
+<p>The winner is <span class="tok p">,</span><span class="tok p">·"</span><span class="tok">Can</span><span class="tok">·we</span><span class="tok">·make</span><span class="tok">·the</span>. Only the gap and the first word are written to the output:</p>
+<div class="toks"><span class="tok p">,</span><span class="tok p">·"</span><span class="tok">Can</span></div>
+<p>The other three words ("we make the") are not written yet. They go back to <a href="#stage1">Stage 1</a>, which checks them quickly gap by gap, and the loop continues. When the next gap looks uncertain, Stage 2 runs again, now with the committed text as its left context.</p>
+</div></section>
+
+<section class="band" id="multi"><div class="wrap">
+<h2>Several marks in one gap</h2>
+<p class="lead">A gap is not limited to one mark. The beam search builds gaps of up to 2 tokens, and a "token" can itself hold more than one character. Here are three worked examples.</p>
+
+<h3>Example 1: comma, space, opening quote, capital letter</h3>
+<p>This is the gap from the previous section. The winning text <span class="tok p">,</span><span class="tok p">·"</span><span class="tok">Can</span> has three tokens that work together: the comma, then a space with an opening quote, then the capital "Can" with no extra space (the space is already inside the quote token). The full scores are in the table above: gap &minus;3.07, then &minus;1.25 for "Can", for a 53% share.</p>
+
+<h3>Example 2: the end of the dictation</h3>
+<p>When you press Stop, the last gap is searched too. There is no next word, so the search uses the end-of-text token as the "word". Text so far: "...can we make the phone number optional" followed by the gap and then <span class="tok p">&lt;|endoftext|&gt;</span>.</p>
+<div class="bars">
+<div class="bar win"><span class="lab">?"</span><span class="track"><span class="fill" style="width:61%"></span></span><span class="val">61%</span></div>
+<div class="bar"><span class="lab">."</span><span class="track"><span class="fill" style="width:14%"></span></span><span class="val">14%</span></div>
+<div class="bar"><span class="lab">?</span><span class="track"><span class="fill" style="width:9%"></span></span><span class="val">9%</span></div>
+<div class="bar"><span class="lab">"?</span><span class="track"><span class="fill" style="width:6%"></span></span><span class="val">6%</span></div>
+<div class="bar"><span class="lab">.</span><span class="track"><span class="fill" style="width:5%"></span></span><span class="val">5%</span></div>
+<div class="bar"><span class="lab">?”</span><span class="track"><span class="fill" style="width:5%"></span></span><span class="val">5%</span></div>
+</div>
+<p>The text <span class="tok p">?</span><span class="tok p">"</span> can be tokenized two ways: as two tokens, or as the single token <span class="tok p">?"</span>. Both are scored and added, as in Step 6:</p>
+<div class="scroll"><table><thead><tr><th>Split</th><th>Tokens</th><th>ln P per token</th><th>Total</th></tr></thead><tbody>
+<tr><td>two tokens</td><td><span class="tok p">?</span><span class="tok p">"</span><span class="tok p">&lt;|endoftext|&gt;</span></td><td class="num">&minus;1.00, &minus;1.45, &minus;0.25</td><td class="num">&minus;2.70</td></tr>
+<tr><td>one token</td><td><span class="tok p">?"</span><span class="tok p">&lt;|endoftext|&gt;</span></td><td class="num">&minus;2.65, &minus;0.25</td><td class="num">&minus;2.90</td></tr>
+</tbody></table></div>
+<div class="math"><div>P = e<sup>&minus;2.70</sup> + e<sup>&minus;2.90</sup> = 0.0672 + 0.0550 = 0.1222</div><div>ln 0.1222 &asymp; <b>&minus;2.10</b></div></div>
+<p>Compare with the runners-up, whose totals come from the same kind of table:</p>
+<div class="scroll"><table><thead><tr><th>Candidate</th><th>Token scores</th><th>Total</th><th>e<sup>total</sup></th><th>Share</th></tr></thead><tbody>
+<tr class="win"><td><span class="tok p">?"</span> (both splits)</td><td>see above</td><td class="num">&minus;2.10</td><td class="num">0.1225</td><td class="num">61%</td></tr>
+<tr><td><span class="tok p">."</span></td><td>"." &minus;2.40, "&nbsp;"" &minus;0.92, end &minus;0.25</td><td class="num">&minus;3.57</td><td class="num">0.0282</td><td class="num">14%</td></tr>
+<tr><td><span class="tok p">?</span></td><td>"?" &minus;1.00, end &minus;3.01</td><td class="num">&minus;4.01</td><td class="num">0.0181</td><td class="num">9%</td></tr>
+<tr><td><span class="tok p">"?</span></td><td>total</td><td class="num">&minus;4.42</td><td class="num">0.0120</td><td class="num">6%</td></tr>
+<tr><td><span class="tok p">.</span></td><td>total</td><td class="num">&minus;4.60</td><td class="num">0.0100</td><td class="num">5%</td></tr>
+<tr><td><span class="tok p">?”</span></td><td>total</td><td class="num">&minus;4.60</td><td class="num">0.0100</td><td class="num">5%</td></tr>
+</tbody></table></div>
+<p>The sum of the e<sup>total</sup> column is about 0.2008, so the winner's share is 0.1225 &divide; 0.2008 = 61%.</p>
+<p>Why does the closing quote win? Earlier, the text <span class="tok p">·"</span><span class="tok">Can</span> opened a quote and it was never closed. The model has seen that opening quote in its context. A lone <span class="tok p">?</span> followed by end-of-text costs &minus;3.01 for the end token, because the model expects the quote to be closed first. Once the closing quote is written, ending the text costs only &minus;0.25. That difference of 2.76 nats is a factor of e<sup>2.76</sup> &asymp; 16 times, and it is what lifts <span class="tok p">?"</span> above plain <span class="tok p">?</span>.</p>
+
+<h3>Example 3: a numbered list</h3>
+<p>Text so far: "There are three things we need to finish this week". The next words heard are "one the pricing page". The first heard word is the number word "one", so an extra list-style ending is added: "1. The pricing page". Two changes happen in that ending: "one" becomes "1." and the next word, "the", gets a capital. This ending is allowed only right after a line break, and the model picks it only if the whole thing scores better than the plain versions.</p>
+<div class="bars">
+<div class="bar win"><span class="lab">:⏎⏎1. The pricing page</span><span class="track"><span class="fill" style="width:45%"></span></span><span class="val">45%</span></div>
+<div class="bar"><span class="lab">.⏎⏎1. The pricing page</span><span class="track"><span class="fill" style="width:33%"></span></span><span class="val">33%</span></div>
+<div class="bar"><span class="lab">:⏎1. The pricing page</span><span class="track"><span class="fill" style="width:13%"></span></span><span class="val">13%</span></div>
+<div class="bar"><span class="lab">.⏎1. The pricing page</span><span class="track"><span class="fill" style="width:6%"></span></span><span class="val">6%</span></div>
+</div>
+<p>Tokens of the winner, split the tokenizer's way:</p>
+<div class="toks"><span class="tok p">:</span><span class="tok p">⏎</span><span class="tok p">⏎</span><span class="tok">1</span><span class="tok p">.</span><span class="tok">·The</span><span class="tok">·pricing</span><span class="tok">·page</span></div>
+<p>And the model's own split, with the blank line as one token:</p>
+<div class="toks"><span class="tok p">:</span><span class="tok p">⏎⏎</span><span class="tok">1</span><span class="tok p">.</span><span class="tok">·The</span><span class="tok">·pricing</span><span class="tok">·page</span></div>
+<div class="scroll"><table><thead><tr><th>Token</th><th>Split A (⏎ ⏎)</th><th>Split B (⏎⏎)</th></tr></thead><tbody>
+<tr><td><span class="tok p">:</span></td><td class="num">&minus;2.40</td><td class="num">&minus;2.40</td></tr>
+<tr><td><span class="tok p">⏎</span> then <span class="tok p">⏎</span> (A) / <span class="tok p">⏎⏎</span> (B)</td><td class="num">&minus;1.60, &minus;1.80</td><td class="num">&minus;1.10</td></tr>
+<tr><td><span class="tok">1</span></td><td class="num">&minus;1.30</td><td class="num">&minus;1.30</td></tr>
+<tr><td><span class="tok p">.</span></td><td class="num">&minus;0.05</td><td class="num">&minus;0.05</td></tr>
+<tr><td><span class="tok">·The</span></td><td class="num">&minus;1.95</td><td class="num">&minus;1.95</td></tr>
+<tr><td><span class="tok">·pricing</span></td><td class="num">&minus;2.20</td><td class="num">&minus;2.20</td></tr>
+<tr><td><span class="tok">·page</span></td><td class="num">&minus;0.70</td><td class="num">&minus;0.70</td></tr>
+<tr class="win"><td><b>Total ln P</b></td><td class="num"><b>&minus;12.00</b></td><td class="num"><b>&minus;9.70</b></td></tr>
+</tbody></table></div>
+<div class="math"><div>P = e<sup>&minus;12.00</sup> + e<sup>&minus;9.70</sup> = 0.0000061 + 0.0000613 = 0.0000674</div><div>ln 0.0000674 &asymp; &minus;9.60</div></div>
+<p>All four candidates get this treatment, then the shares are computed as before:</p>
+<div class="scroll"><table><thead><tr><th>Candidate</th><th>Total (nats)</th><th>Relative to winner</th><th>Share</th></tr></thead><tbody>
+<tr class="win"><td><span class="tok p">:</span><span class="tok p">⏎⏎</span>1. The pricing page</td><td class="num">&minus;9.60</td><td class="num">1.000</td><td class="num">45%</td></tr>
+<tr><td><span class="tok p">.</span><span class="tok p">⏎⏎</span>1. The pricing page</td><td class="num">&minus;9.91</td><td class="num">0.733</td><td class="num">33%</td></tr>
+<tr><td><span class="tok p">:</span><span class="tok p">⏎</span>1. The pricing page</td><td class="num">&minus;10.84</td><td class="num">0.289</td><td class="num">13%</td></tr>
+<tr><td><span class="tok p">.</span><span class="tok p">⏎</span>1. The pricing page</td><td class="num">&minus;11.62</td><td class="num">0.133</td><td class="num">6%</td></tr>
+<tr><td>all other candidates together</td><td class="num">&minus;12.31</td><td class="num">0.067</td><td class="num">3%</td></tr>
+</tbody></table></div>
+<p>The relative sizes add to 2.222, and 1.000 &divide; 2.222 = 45%. The colon wins over the period because "three things we need to finish this week" is a sentence that introduces a list.</p>
+
+<h3>The next item: "two the support team"</h3>
+<p>Once item 1 is written, the next heard words are "two the support team". The number word "two" is again turned into "2." and "the" is capitalized. Because the model already wrote item 1 on its own line, a single line break is expected here.</p>
+<div class="bars">
+<div class="bar win"><span class="lab">⏎2. The support team</span><span class="track"><span class="fill" style="width:88%"></span></span><span class="val">88%</span></div>
+<div class="bar"><span class="lab">⏎⏎2. The support team</span><span class="track"><span class="fill" style="width:7%"></span></span><span class="val">7%</span></div>
+<div class="bar"><span class="lab">all others</span><span class="track"><span class="fill" style="width:5%"></span></span><span class="val">5%</span></div>
+</div>
+<div class="scroll"><table><thead><tr><th>Token</th><th>ln P</th></tr></thead><tbody>
+<tr><td><span class="tok p">⏎</span></td><td class="num">&minus;0.60</td></tr>
+<tr><td><span class="tok">2</span></td><td class="num">&minus;0.15</td></tr>
+<tr><td><span class="tok p">.</span></td><td class="num">&minus;0.02</td></tr>
+<tr><td><span class="tok">·The</span></td><td class="num">&minus;1.40</td></tr>
+<tr><td><span class="tok">·support</span></td><td class="num">&minus;3.10</td></tr>
+<tr><td><span class="tok">·team</span></td><td class="num">&minus;1.20</td></tr>
+<tr class="win"><td><b>Total</b></td><td class="num"><b>&minus;6.47</b></td></tr>
+</tbody></table></div>
+<p>The runner-up <span class="tok p">⏎⏎</span>2. The support team totals &minus;9.00, and the rest of the candidates together are around &minus;9.34. Relative sizes: 1.000, e<sup>&minus;2.53</sup> = 0.080, e<sup>&minus;2.87</sup> = 0.057, which add to 1.137. The winner's share is 1.000 &divide; 1.137 = 88%.</p>
+<p class="note">The numbers in these examples are for illustration, apart from the shares noted as real measurements (53%, 22%, 8%, 6%, and the list shares 45%, 33%, 13%, 6% and 88%). In every case the logic is the same: build candidates, add up per-token ln scores, turn totals into shares, and commit the winner.</p>
+</div></section>
+<section class="band" id="kvcache"><div class="wrap">
+<h2>The KV cache: the model never reads the same text twice</h2>
+<p class="lead">Each word the formatter looks at is turned into numbers that the model keeps. When new words arrive, the model reuses those saved numbers for the old words and only computes the new ones. This is the KV cache. The rest of this section shows why it is possible and what it saves, with small numbers.</p>
+
+<h3>1. Attention in small numbers</h3>
+<p>The model turns each token into a list of numbers. In each of its 30 layers, every token makes three short vectors:</p>
+<ul>
+  <li><b>query</b> (q): what this token is looking for</li>
+  <li><b>key</b> (k): what this token contains, so others can match against it</li>
+  <li><b>value</b> (v): what this token passes on when it is matched</li>
+</ul>
+<p>A token's output is a mix of the values of earlier tokens. The mix is set by how well the token's query matches each earlier key. Here is the rule:</p>
+<div class="math"><div>score_j = (q · k_j) / √d</div><div>weight_j = e^score_j / (sum of e^score over all earlier tokens)</div><div>output = sum over j of weight_j × v_j</div></div>
+<p>The dot product q · k is multiply-and-add: pair up the numbers, multiply each pair, then add the results. The divide by √d (here √2 = 1.414) keeps the numbers from getting too large. The weights are turned into positive numbers that add up to 1 by taking e (about 2.718) to the power of each score.</p>
+
+<h3>A worked example with d = 2 and three earlier tokens</h3>
+<p>Take three earlier tokens: <b>Sarah</b>, <b>·asked</b> and <b>,</b>. Each has a key and a value. A new token arrives with query q = (1, 2).</p>
+<div class="toks">
+  <span class="tok">Sarah</span>
+  <span class="tok">·asked</span>
+  <span class="tok p">,</span>
+  <span class="tok">·said</span>
+</div>
+<div class="scroll"><table>
+  <thead><tr><th>Earlier token</th><th>Key k</th><th>Value v</th><th class="num">q · k</th><th class="num">score = q · k / 1.414</th><th class="num">e^score</th><th class="num">weight</th></tr></thead>
+  <tbody>
+    <tr><td>Sarah</td><td>(1, 0)</td><td>(2, 0)</td><td class="num">1·1 + 2·0 = 1</td><td class="num">1 / 1.414 = 0.707</td><td class="num">2.028</td><td class="num">2.028 / 14.483 = 0.14</td></tr>
+    <tr><td>·asked</td><td>(0, 1)</td><td>(0, 2)</td><td class="num">1·0 + 2·1 = 2</td><td class="num">2 / 1.414 = 1.414</td><td class="num">4.113</td><td class="num">4.113 / 14.483 = 0.28</td></tr>
+    <tr class="win"><td>,</td><td>(1, 1)</td><td>(1, 1)</td><td class="num">1·1 + 2·1 = 3</td><td class="num">3 / 1.414 = 2.121</td><td class="num">8.342</td><td class="num">8.342 / 14.483 = 0.58</td></tr>
+  </tbody>
+</table></div>
+<p>The e^score column adds up to 2.028 + 4.113 + 8.342 = 14.483. The weights add up to 0.14 + 0.28 + 0.58 = 1.00, which is the check that the weights are correct.</p>
+<p>Now mix the values using those weights:</p>
+<div class="math"><div>x = 0.14 × 2 + 0.28 × 0 + 0.58 × 1 = 0.28 + 0 + 0.58 = 0.86</div><div>y = 0.14 × 0 + 0.28 × 2 + 0.58 × 1 = 0 + 0.56 + 0.58 = 1.14</div><div>output = (0.86, 1.14)</div></div>
+<p class="note">The new token's own key and value would be a fourth entry in a real model. It is left out here to keep the example small. Using the unrounded weights gives (0.856, 1.144), which also rounds to (0.86, 1.14).</p>
+
+<h3>Why the earlier numbers never change</h3>
+<p>A token can only look at tokens that came before it. Words that come later are hidden from it. This rule is called the causal mask. Because of it, the keys and values of "Sarah", "·asked" and "," are computed only from those three words. Adding new words after them does not change them. So the model can save them and reuse them. The saved store is the KV cache.</p>
+
+<h3>2. What exactly is stored (SmolLM2-135M)</h3>
+<p>For each token, the cache keeps a key and a value. The model has 30 layers, 3 key/value heads per layer, 64 numbers per key and 64 per value. Each number is stored as a 4-byte float32.</p>
+<div class="math"><div>2 (key and value) × 30 (layers) × 3 (heads) × 64 (numbers) × 4 (bytes) = 46,080 bytes per token</div><div>46,080 bytes ≈ 45 KB per token</div></div>
+<div class="math"><div>100 tokens: 46,080 × 100 = 4,608,000 bytes ≈ 4.6 MB</div><div>1,000 tokens: 46,080 × 1,000 = 46,080,000 bytes ≈ 46 MB</div><div>8,192 tokens (the maximum): 46,080 × 8,192 = 377,487,360 bytes ≈ 377 MB</div></div>
+<div class="figs">
+  <div><b>45 KB</b><span>stored per token</span></div>
+  <div><b>46 MB</b><span>for 1,000 tokens</span></div>
+  <div><b>377 MB</b><span>at the 8,192-token maximum</span></div>
+</div>
+
+<h3>3. How the live formatter uses the cache</h3>
+<ol class="steps">
+  <li><b>Formatted text so far is cached</b><p>Only the new tokens are run. When a new word arrives, it is 1 to 3 new tokens, which takes about 0.04 to 0.10 s. The whole text is not run again.</p></li>
+  <li><b>Probability lists for recent positions are kept</b><p>The model keeps the probability lists for the last 128 positions. If the formatter needs to go back to an earlier gap, those lists are already there, so the lookup costs nothing.</p></li>
+  <li><b>Revisions are cropped</b><p>Nemotron sometimes changes a word it has already given. The text is rolled back to the changed word, and the cache is cut ("cropped") at that same point. Only the new part is run again.</p></li>
+  <li><b>The gap search shares one copy of the context</b><p>The search makes up to 16 rows, one per candidate gap. All 16 continue the same context, so they share that context's keys and values (one copy). Each row stores only its own 1 to 2 new tokens, about 2 × 45 KB ≈ 90 KB per row. Without sharing, 16 rows × 1,000 tokens × 45 KB = 737 MB would be copied at every step. With sharing it is 46 MB once, plus 16 × 2 × 45 KB ≈ 1.4 MB.</p></li>
+  <li><b>Rescoring the best candidates is one batch</b><p>The 8 best candidates are rescored together in one pass of about 8 rows × 6 to 10 tokens, on top of the shared cache.</p></li>
+</ol>
+
+<h3>4. Measured times on this laptop</h3>
+<p>Machine: Intel i5-1235U CPU, 6 threads, SmolLM2-135M. These are the measured times, in seconds.</p>
+<div class="bars">
+  <div class="bar"><span class="lab">2,000 tokens, run everything again (no cache)</span><span class="track"><span class="fill" style="width:100%"></span></span><span class="val">4.5 s</span></div>
+  <div class="bar win"><span class="lab">2,000 tokens, add 3 new tokens with cache</span><span class="track"><span class="fill" style="width:2%"></span></span><span class="val">0.096 s</span></div>
+  <div class="bar win"><span class="lab">2,000 tokens, one beam step (16 rows × 1 token)</span><span class="track"><span class="fill" style="width:7%"></span></span><span class="val">0.31 s</span></div>
+  <div class="bar win"><span class="lab">2,000 tokens, rescore (9 rows × 8 tokens)</span><span class="track"><span class="fill" style="width:21%"></span></span><span class="val">0.96 s</span></div>
+</div>
+<p class="note">All bars use the same scale, where 4.5 s is 100%. The cached bars are small because the cached work is small.</p>
+<div class="scroll"><table>
+  <thead><tr><th>Context length</th><th class="num">Run everything (no cache)</th><th class="num">Add 3 new tokens (cache)</th><th class="num">One beam step (16 rows × 1 token)</th><th class="num">Rescore (9 rows × 8 tokens)</th></tr></thead>
+  <tbody>
+    <tr><td>15 tokens</td><td class="num">0.065 s</td><td class="num">—</td><td class="num">0.05 s</td><td class="num">0.14 s</td></tr>
+    <tr><td>100 tokens</td><td class="num">0.18 s</td><td class="num">0.048 s</td><td class="num">—</td><td class="num">—</td></tr>
+    <tr><td>500 tokens</td><td class="num">0.83 s</td><td class="num">—</td><td class="num">—</td><td class="num">—</td></tr>
+    <tr class="win"><td>1,000 tokens</td><td class="num">1.69 s</td><td class="num">0.067 s</td><td class="num">0.17 s</td><td class="num">0.43 s</td></tr>
+    <tr class="win"><td>2,000 tokens</td><td class="num">4.5 s</td><td class="num">0.096 s</td><td class="num">0.31 s</td><td class="num">0.96 s</td></tr>
+  </tbody>
+</table></div>
+<p>At 2,000 tokens (about 1,500 words, or about 10 minutes of speech), running everything again for each new word would take 4.5 s. Speech arrives at about 0.4 s per word. With the cache, the same new word takes about 0.1 s.</p>
+
+<h3>5. One word arriving: timeline (estimates, about 1,000 tokens of context)</h3>
+<ol class="steps">
+  <li><b>Stage 1 check: about 0.07 s</b><p>The quick first check on the new word.</p></li>
+  <li><b>If a search is needed</b><p>The context is already cached, so this step takes 0 s.</p></li>
+  <li><b>Search level 1: about 0.17 s</b><p>The first round of the gap search.</p></li>
+  <li><b>Search level 2: about 0.17 s</b><p>The second round of the gap search.</p></li>
+  <li><b>Rescoring: about 0.43 s</b><p>The 8 best candidates are rescored in one batch.</p></li>
+  <li><b>Worst case: about 0.8 s</b><p>0.07 + 0 + 0.17 + 0.17 + 0.43 = 0.84 s, which is about 0.8 s. Most gaps finish after Stage 1 and never reach the search.</p></li>
+</ol>
+<p class="note">These timings are estimates, not measurements of a single word. Averaged over a dictation, the estimate is about 0.25 s per word.</p>
+</div></section>
+
+<section class="band" id="settings"><div class="wrap">
+  <h2>Every setting, and what changing it does</h2>
+  <p class="lead">These are the values <code>uv run python live.py</code> uses. Each one trades accuracy for speed or delay.</p>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Setting</th><th class="num">Value</th><th>What it controls</th><th>Raise it and…</th></tr></thead>
+    <tbody>
+      <tr><td>Model</td><td class="num">SmolLM2-135M</td><td>The language model: 30 layers, 49,152 tokens, 135 million weights, run in 32-bit floats on the CPU.</td><td>A bigger model (Qwen3-1.7B) is a little more accurate and about 10× slower per gap.</td></tr>
+      <tr><td>Context</td><td class="num">all text so far</td><td>The model sees every word written since Start, up to 8,192 tokens (about 6,000 words).</td><td>Nothing to raise: past the limit the code would need to drop old text.</td></tr>
+      <tr><td>Quick-check margin</td><td class="num">0.5 nats</td><td>Stage 1 accepts a plain space when it is at least e<sup>0.5</sup> ≈ 1.65× as likely as the best punctuation mark.</td><td>More gaps go to Stage 2: slower, slightly fewer missed marks.</td></tr>
+      <tr><td>Look-ahead</td><td class="num">4 words</td><td>Right context for Stage 2: the word after the gap plus 3 more.</td><td>Better at quotes and lists, but each gap waits longer before it is written.</td></tr>
+      <tr><td>Gap length</td><td class="num">2 tokens</td><td>Most tokens a gap may have in the search (", \"" is two; ":⏎⏎" is "⏎⏎" plus ":").</td><td>Longer gaps become possible (",\"⏎⏎"); one more model pass per level.</td></tr>
+      <tr><td>Beam</td><td class="num">16</td><td>Gap prefixes kept at each level of the search.</td><td>Rarer combinations survive; each pass gets wider.</td></tr>
+      <tr><td>Pruning margin</td><td class="num">8 nats</td><td>A gap whose own log-probability is more than 8 below the best finished candidate (about 3,000× less likely) is dropped.</td><td>Fewer early drops, more work.</td></tr>
+      <tr><td>Rescored</td><td class="num">8</td><td>Candidates scored exactly with all four words.</td><td>Wider final pass; rarely changes the winner.</td></tr>
+      <tr><td>Pause</td><td class="num">1.2 s</td><td>Silence after which pending words are decided without waiting for four.</td><td>Fewer early decisions; text appears later after you stop talking.</td></tr>
+      <tr><td>Gap tokens</td><td class="num">≈1,170</td><td>Tokens made only of Latin-script punctuation, symbols, spaces and line breaks. Digits only right after a line break; no spaces right after one.</td><td>Allowing all scripts (<code>--any-punct</code>) adds marks like ，and 。.</td></tr>
+      <tr><td>Remembered positions</td><td class="num">128</td><td>Probability lists kept for the latest positions, so going back a few words is free.</td><td>More memory: each list is 49,152 numbers, about 200 KB.</td></tr>
+      <tr><td>CPU threads</td><td class="num">6</td><td>Cores given to the language model; the rest are left for Nemotron.</td><td>Faster formatting, but Nemotron can fall behind.</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Files: <code>lm.py</code> (model, cache), <code>gap_search.py</code> (Stage 2), <code>stream_format.py</code> (Stage 1 and the loop), <code>live.py</code> (window, Nemotron connection).</p>
+</div></section>
+
+<footer>An explainer for the live dictation formatter. Example numbers are illustrative unless marked as measured.</footer>
+</body>
+</html>

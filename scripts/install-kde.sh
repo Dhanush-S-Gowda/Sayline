@@ -99,3 +99,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now sayline-history-cleanup.timer
 printf '%s\n' 'Installed: Sayline activation, shortcut, history migration, and cleanup timer are configured.' \
     'If Ctrl+Space is assigned to another app, assign it to KWin → Sayline: toggle dictation.'
+if [[ ! -f "${SAYLINE_LM:-${XDG_DATA_HOME:-$HOME/.local/share}/sayline/models/SmolLM2-135M-Q8_0.gguf}" ]]; then
+    printf '%s\n' 'The language model is not installed, so text keeps the recognizer'"'"'s own punctuation.' \
+        'To add it: ./scripts/fetch-model.sh'
+fi
