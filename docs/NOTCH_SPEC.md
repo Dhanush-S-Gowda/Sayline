@@ -52,7 +52,8 @@ A toggle during `finishing` is remembered and starts a new session after the pas
   text. Dictation must never fail because of the language model.
 - If the engine takes longer than 15 s to finish, use `formatted` + `pending`; if
   these were made from an older transcript, use `heard`, so that no word is lost.
-- Publish with `ClipboardWriter` (it verifies the clipboard), then send only
+- Publish with `ClipboardWriter` (it verifies that the clipboard holds exactly the
+  text, nothing more or less), then send only
   the paste keys of the app focused at that moment. Never send backspaces.
 - `ydotool` missing or failing, or no focused app: the text stays in the
   clipboard, stage `done`, status `Copied, press Ctrl+V`. Not an error.
@@ -71,8 +72,8 @@ A toggle during `finishing` is remembered and starts a new session after the pas
   focus and stays on top.
 - The surface's top edge is the top of the usable area; it is centred there.
 - Every new session is placed on the monitor of the window in use when it was
-  started, also when the previous notch was still visible. The surface may be
-  hidden and shown again between two sessions for this.
+  started, also when the previous notch was still visible. A surface is
+  placed only when it is shown, so in this case it is hidden and shown again once.
 - `root.inputRect` (rect, window coordinates) is the visible shape. Everything
   outside it must let clicks through (C++ applies it as the window mask).
 - `root.view` is `hidden`, `notch` or `open`. `open` only when there is text and

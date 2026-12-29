@@ -611,6 +611,68 @@ private slots:
         QVERIFY(!shown(w.text));
         QVERIFY(!w.inputRect().isEmpty());
     }
+    // --- a new session over the previous notch is shown anew, once ---
+    void aNewSessionOverTheOldNotchHidesAndShowsOnce_data() {
+        QTest::addColumn<QString>("previous");
+        QTest::addColumn<int>("closingFor");  // ms in `hidden` before the new session; -1: none
+        QTest::addColumn<QString>("next");
+        QTest::newRow("done to preparing") << "done" << -1 << "preparing";
+        QTest::newRow("done straight to error") << "done" << -1 << "error";
+        QTest::newRow("closing just started") << "done" << 0 << "preparing";
+        QTest::newRow("during the closing animation") << "done" << 60 << "preparing";
+        QTest::newRow("error while closing") << "done" << 60 << "error";
+        QTest::newRow("after an error, while closing") << "error" << 60 << "preparing";
+    }
+    void aNewSessionOverTheOldNotchHidesAndShowsOnce() {
+        QFETCH(QString, previous); QFETCH(int, closingFor); QFETCH(QString, next);
+        QList<bool> changes;  // outlives the window, which reports once more as it goes
+        OPEN(w);
+        w.listen(lines(10)); QVERIFY(w.settle());
+        w.model.set(previous, lines(10), {}, "Pasted"); QVERIFY(w.settle());
+        QObject::connect(w.window, &QWindow::visibleChanged, w.window, [&](bool v) { changes << v; });
+        if (closingFor >= 0) {
+            w.model.set("hidden");
+            if (closingFor) QTest::qWait(closingFor);
+            QVERIFY2(w.window->isVisible() && changes.isEmpty(), "the closing animation was already over");
+        }
+        w.model.set(next, {}, {}, next == "error" ? "Speech server gone." : "Loading\u2026");
+        QTRY_VERIFY_WITH_TIMEOUT(changes.size() >= 2, 4000);
+        QVERIFY(w.settle(700));
+        QCOMPARE(changes, (QList<bool>{false, true}));
+        QVERIFY(w.window->isVisible());
+        QCOMPARE(w.viewName(), QString("notch"));
+        QVERIFY(w.shape->height() >= 24 && w.shape->height() <= 60);
+        QVERIFY(!w.inputRect().isEmpty());
+    }
+    void oneSessionIsShownOnceAndHiddenOnce_data() {
+        QTest::addColumn<QStringList>("stages");
+        QTest::newRow("pasted") << QStringList{"preparing", "listening", "listening+", "finishing+", "done+"};
+        QTest::newRow("failed while listening") << QStringList{"preparing", "listening+", "error+"};
+        QTest::newRow("failed while finishing") << QStringList{"preparing", "listening+", "finishing+", "error"};
+        QTest::newRow("failed at once") << QStringList{"preparing", "error"};
+        QTest::newRow("nothing said") << QStringList{"preparing", "listening", "finishing"};
+        QTest::newRow("stopped while preparing") << QStringList{"preparing"};
+    }
+    void oneSessionIsShownOnceAndHiddenOnce() {
+        QFETCH(QStringList, stages);
+        QList<bool> changes;  // outlives the window
+        OPEN(w);
+        QObject::connect(w.window, &QWindow::visibleChanged, w.window, [&](bool v) { changes << v; });
+        // A trailing '+' means there is text. Some stages are left mid-animation.
+        for (int i = 0; i < stages.size(); ++i) {
+            QString stage = stages[i];
+            const bool text = stage.endsWith('+');
+            if (text) stage.chop(1);
+            w.model.set(stage, text ? lines(6) : QString(), {}, "Status.");
+            if (i % 2) QTest::qWait(60); else QVERIFY(w.settle());
+            QCOMPARE(changes, QList<bool>{true});
+        }
+        QVERIFY(w.settle());
+        w.model.set("hidden");
+        QTRY_VERIFY_WITH_TIMEOUT(!w.window->isVisible(), 5000);
+        QTest::qWait(500);
+        QCOMPARE(changes, (QList<bool>{true, false}));
+    }
     void markdownIsNotInterpretedEither() {
         OPEN(w);
         const QString md = "**stars** _under_ `code` # heading [link](image://leak/m) ![x](image://leak/n)";

@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# bash with pipefail, so that `| tee` never hides a failure.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -56,11 +61,14 @@ jobs:
           cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
-          cmake --build build-ci --parallel
+          cmake --build build-ci --parallel 2>&1 | tee build.log
       - name: Test
         run: |
           export SAYLINE_LM="$PWD/model-cache/SmolLM2-135M-Q8_0.gguf"
-          ctest --test-dir build-ci --output-on-failure --no-tests=error --parallel "$(nproc)"
+          ctest --test-dir build-ci --output-on-failure --no-tests=error --parallel "$(nproc)" 2>&1 | tee test.log
+      - name: Show the errors
+        if: failure()
+        run: bash .github/scripts/annotate-failure.sh build.log test.log
 
   engine:
     name: Engine (${{ matrix.os }})
@@ -90,11 +98,14 @@ jobs:
         run: |
           cmake -S tests/engine -B build-engine -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
             -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
-          cmake --build build-engine --config Release --parallel 4
+          cmake --build build-engine --config Release --parallel 4 2>&1 | tee build.log
       - name: Test
         run: |
           export SAYLINE_LM="$PWD/model-cache/SmolLM2-135M-Q8_0.gguf"
-          ctest --test-dir build-engine -C Release --output-on-failure --no-tests=error --parallel 4
+          ctest --test-dir build-engine -C Release --output-on-failure --no-tests=error --parallel 4 2>&1 | tee test.log
+      - name: Show the errors
+        if: failure()
+        run: bash .github/scripts/annotate-failure.sh build.log test.log
 
   sanitizers:
     name: AddressSanitizer and UBSan (engine, controller)
@@ -134,7 +145,7 @@ jobs:
             -DSAYLINE_TEST_TIMEOUT=3600 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
-          cmake --build build-asan --parallel
+          cmake --build build-asan --parallel 2>&1 | tee build.log
       - name: Test
         env:
           ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
@@ -142,7 +153,10 @@ jobs:
         run: |
           export SAYLINE_LM="$PWD/model-cache/SmolLM2-135M-Q8_0.gguf"
           export LSAN_OPTIONS="suppressions=$PWD/tests/lsan.supp"
-          ctest --test-dir build-asan --output-on-failure --no-tests=error --parallel "$(nproc)" -L 'engine|controller'
+          ctest --test-dir build-asan --output-on-failure --no-tests=error --parallel "$(nproc)" -L 'engine|controller' 2>&1 | tee test.log
+      - name: Show the errors
+        if: failure()
+        run: bash .github/scripts/annotate-failure.sh build.log test.log
 
   lint:
     name: Lint workflow and shell scripts

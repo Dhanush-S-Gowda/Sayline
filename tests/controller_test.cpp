@@ -407,6 +407,7 @@ private slots:
         QTest::addColumn<QString>("fault");
         QTest::newRow("copy fails") << "copy.fail";
         QTest::newRow("clipboard holds other text") << "paste.stale";
+        QTest::newRow("clipboard has an extra newline") << "paste.newline";
     }
     void unverifiedClipboardIsAnErrorAndSendsNoKeys() {
         QFETCH(QString, fault);

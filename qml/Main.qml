@@ -76,8 +76,10 @@ Window {
     // A surface is placed when it is mapped. A session that starts while the last
     // one is still on screen maps a new one, on the monitor now in use.
     onStageChanged: {
+        // A session that fails as it starts goes straight to `error`.
         const started = stage !== previousStage
-            && (stage === "preparing" || (previousStage === "done" && stage === "error"))
+            && (stage === "preparing"
+                || (stage === "error" && (previousStage === "done" || previousStage === "hidden")))
         // Not `visible`: it may already have followed this very change.
         const onScreen = previousStage !== "hidden" || heightSpring.value > 0.5
         previousStage = stage

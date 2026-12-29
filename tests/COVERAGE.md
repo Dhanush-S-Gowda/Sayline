@@ -58,6 +58,7 @@ P = policy_test.cjs. **Not automated** rows give the reason.
 | Over 15 s: formatted + pending | C slowEngineIsGivenFifteenSeconds, lateResultOfAnOldSessionIsIgnored |
 | ...but heard if those are older | C timeoutNeverDropsWordsTheEngineHasNotSeen |
 | ClipboardWriter verifies, then paste keys only | clipboard_test; C published(); protocol (keys per app) |
+| Verified means exactly the text, nothing more or less | clipboard anInexactReadBackNeverVerifies; C unverifiedClipboard... (extra newline) |
 | Never backspaces | C published() exact keys; P |
 | ydotool missing/failing, no focused app: done, Copied | C missingPasteTool..., failingPasteTool..., noFocusedApp... |
 | Unverified clipboard: error, no keys | C unverifiedClipboard... |
@@ -75,7 +76,9 @@ P = policy_test.cjs. **Not automated** rows give the reason.
 | Never takes focus, stays on top | W staysOnTopAndNeverTakesFocus. Real compositor behaviour **not automated** |
 | Top edge = top of usable area, centred | K, B; W theShapeHangsFromTheTopEdgeCentred |
 | New session placed on the current monitor | C aNewSessionIsPlaced... (PlacementTarget); K second surface |
-| ...surface hidden and shown again to do it | **Not automated**: needs main.cpp with KWin; W aNewSessionWhileTheNotch... only checks the notch comes back |
+| New session over the old notch: hidden and shown once | W aNewSessionOverTheOldNotchHidesAndShowsOnce |
+| No hide and show within one session | W oneSessionIsShownOnceAndHiddenOnce |
+| ...KWin then places it on the current monitor | **Not automated**: real compositor; K places each new surface |
 | inputRect is the visible shape | W inputRectIsTheVisibleShape |
 | Clicks pass through outside (window mask set by C++) | **Not automated**: mask is applied outside Main.qml, compositor behaviour |
 | view values; open only with text while listening/finishing | W viewIsOpenOnlyForText..., viewFollowsTheStage |

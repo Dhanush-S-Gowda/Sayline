@@ -28,7 +28,8 @@ public:
              "/bin/cat > '" + t + "/selection'\n"
              "printf 'copy\\n' >> '" + t + "/copy.log'\n");
         tool("wl-paste", "printf '%s\\n' \"wl-paste $*\" >> '" + t + "/argv.log'\n"
-             "if [ -f '" + t + "/paste.stale' ]; then printf 'someone else'; else /bin/cat '" + t + "/selection'; fi\n");
+             "if [ -f '" + t + "/paste.newline' ]; then /bin/cat '" + t + "/selection'; echo; "
+             "elif [ -f '" + t + "/paste.stale' ]; then printf 'someone else'; else /bin/cat '" + t + "/selection'; fi\n");
         tool("ydotool", "printf '%s\\n' \"ydotool $*\" >> '" + t + "/argv.log'\n"
              "printf '%s\\n' \"$*\" >> '" + t + "/keys.log'\n"
              "/bin/cp '" + t + "/selection' '" + t + "/selection.at-paste' 2>/dev/null\n"
@@ -37,7 +38,7 @@ public:
     }
     void reset() {
         for (const auto *f : {"copy.log", "keys.log", "argv.log", "selection", "selection.at-paste",
-                              "copy.fail", "paste.stale", "keys.fail"})
+                              "copy.fail", "paste.stale", "paste.newline", "keys.fail"})
             QFile::remove(path(f));
         installTools();
     }
