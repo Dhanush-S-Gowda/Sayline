@@ -12,7 +12,11 @@ set(BUILD_SHARED_LIBS OFF)
 FetchContent_Declare(llama URL https://github.com/ggml-org/llama.cpp/archive/refs/tags/b13759.tar.gz EXCLUDE_FROM_ALL)
 FetchContent_Declare(flite URL https://github.com/festvox/flite/archive/6c9f20dc915b17f5619340069889db0aa007fcdc.tar.gz
     SOURCE_SUBDIR none)  # only a few of its files are built, below
+# llama.cpp is C++17: under C++20 its u8"" literals become char8_t, which MSVC rejects.
+set(_standard ${CMAKE_CXX_STANDARD})
+set(CMAKE_CXX_STANDARD 17)
 FetchContent_MakeAvailable(llama flite)
+set(CMAKE_CXX_STANDARD ${_standard})
 set(BUILD_SHARED_LIBS ${_shared})
 # b13759 forgets an include here; it compiles upstream only in lucky unity batches.
 set(_moshi ${llama_SOURCE_DIR}/src/models/moshi.cpp)
@@ -35,6 +39,8 @@ target_compile_options(flite-lexicon PRIVATE $<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>)
 add_library(sayline-engine STATIC lm.cpp gap_search.cpp words.cpp live_formatter.cpp)
 target_include_directories(sayline-engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(sayline-engine PRIVATE llama flite-lexicon)
+# Our sources are UTF-8; MSVC assumes the system code page. PUBLIC: for the tests too.
+target_compile_options(sayline-engine PUBLIC $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 set_target_properties(sayline-engine PROPERTIES AUTOMOC OFF)
 add_executable(sayline-format cli.cpp)
 target_link_libraries(sayline-format PRIVATE sayline-engine)

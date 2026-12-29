@@ -4,6 +4,13 @@
 #include <set>
 #include <sstream>
 #include "gap_search.h"
+#ifdef _WIN32
+// Flite's headers include <windows.h>: keep its min/max macros out, and include
+// it here so that it does not land inside extern "C".
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 extern "C" {
 #include "flite.h"
 #include "cst_lexicon.h"
@@ -140,9 +147,9 @@ bool WordCorrector::candidate(const std::vector<std::string> &words, size_t i, C
     return best.distance <= 1;
 }
 double WordCorrector::gain(const std::vector<std::string> &left, const Candidate &c, const std::string &right) {
-    std::vector<std::string> near(left.end() - long(std::min(left.size(), size_t(kLeft))), left.end());
-    for (auto &w : near) if (w.size() > 64) w = "…";  // an endless "word" would fill the model's memory
-    const auto before = joinWords(near);
+    std::vector<std::string> recent(left.end() - long(std::min(left.size(), size_t(kLeft))), left.end());
+    for (auto &w : recent) if (w.size() > 64) w = "…";  // an endless "word" would fill the model's memory
+    const auto before = joinWords(recent);
     const std::string space = left.empty() ? "" : " ", after = right.empty() || right.size() > 256 ? "" : " " + right;
     // Only this name: with others next to it, right and wrong swaps score closer together.
     m_lm.setPreamble(1, nameList({c.name}) + "\n\n");

@@ -97,6 +97,7 @@ jobs:
       - name: Build
         run: |
           cmake -S tests/engine -B build-engine -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
+            -DSAYLINE_TEST_TIMEOUT=1800 \
             -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
           cmake --build build-engine --config Release --parallel 4 2>&1 | tee build.log
       - name: Test
