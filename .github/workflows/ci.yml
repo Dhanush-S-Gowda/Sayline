@@ -39,12 +39,6 @@ jobs:
           cmake ninja-build gcc gcc-c++ ccache curl tar gzip zstd findutils diffutils nodejs
           qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebsockets-devel qt6-qtmultimedia-devel
           qt6-qtsvg dejavu-sans-fonts libX11-devel libXext-devel
-      - name: Correct file dates in the future
-        # Ninja configures without end when a package brings such a file.
-        run: |
-          date
-          find /usr/lib /usr/lib64 /usr/share /usr/include -newermt "$(date '+%F %T')" -type f -print -exec touch {} + > future.log
-          echo "::notice title=Files dated in the future::$(wc -l < future.log), first: $(head -n 1 future.log)"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -67,6 +61,8 @@ jobs:
           cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
+          # Why, if ninja finds its own build file out of date.
+          ninja -C build-ci -d explain -n build.ninja 2>&1 | grep -m 5 explain | sed 's/^/error? /' | tee explain.log || true
           cmake --build build-ci --parallel 2>&1 | tee build.log
       - name: Test
         run: |
@@ -74,7 +70,7 @@ jobs:
           ctest --test-dir build-ci --output-on-failure --no-tests=error --parallel "$(nproc)" 2>&1 | tee test.log
       - name: Show the errors
         if: failure()
-        run: bash .github/scripts/annotate-failure.sh build.log test.log
+        run: bash .github/scripts/annotate-failure.sh explain.log build.log test.log
 
   engine:
     name: Engine (${{ matrix.os }})
@@ -114,7 +110,7 @@ jobs:
           ctest --test-dir build-engine -C Release --output-on-failure --no-tests=error --parallel "$cores" 2>&1 | tee test.log
       - name: Show the errors
         if: failure()
-        run: bash .github/scripts/annotate-failure.sh build.log test.log
+        run: bash .github/scripts/annotate-failure.sh explain.log build.log test.log
 
   sanitizers:
     name: AddressSanitizer and UBSan (engine, controller)
@@ -129,12 +125,6 @@ jobs:
           cmake ninja-build gcc gcc-c++ ccache curl tar gzip zstd findutils diffutils nodejs libasan libubsan
           qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebsockets-devel qt6-qtmultimedia-devel
           qt6-qtsvg dejavu-sans-fonts libX11-devel libXext-devel
-      - name: Correct file dates in the future
-        # Ninja configures without end when a package brings such a file.
-        run: |
-          date
-          find /usr/lib /usr/lib64 /usr/share /usr/include -newermt "$(date '+%F %T')" -type f -print -exec touch {} + > future.log
-          echo "::notice title=Files dated in the future::$(wc -l < future.log), first: $(head -n 1 future.log)"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -160,6 +150,8 @@ jobs:
             -DSAYLINE_TEST_TIMEOUT=3600 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
+          # Why, if ninja finds its own build file out of date.
+          ninja -C build-asan -d explain -n build.ninja 2>&1 | grep -m 5 explain | sed 's/^/error? /' | tee explain.log || true
           cmake --build build-asan --parallel 2>&1 | tee build.log
       - name: Test
         env:
@@ -171,7 +163,7 @@ jobs:
           ctest --test-dir build-asan --output-on-failure --no-tests=error --parallel "$(nproc)" -L 'engine|controller' 2>&1 | tee test.log
       - name: Show the errors
         if: failure()
-        run: bash .github/scripts/annotate-failure.sh build.log test.log
+        run: bash .github/scripts/annotate-failure.sh explain.log build.log test.log
 
   desktop:
     name: App (${{ matrix.os }})
@@ -234,7 +226,7 @@ jobs:
           if-no-files-found: error
       - name: Show the errors
         if: failure()
-        run: bash .github/scripts/annotate-failure.sh build.log test.log
+        run: bash .github/scripts/annotate-failure.sh explain.log build.log test.log
 
   appimage:
     name: AppImage
