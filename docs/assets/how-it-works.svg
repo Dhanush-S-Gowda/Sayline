@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 640" font-family="system-ui, -apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" role="img" aria-label="The usual way waits until you stop, then a large language model rewrites the text. Sayline shows formatted text while you speak, and its small model only formats.">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 10 5 0 10z" fill="#8a93a3"/></marker>
+  </defs>
+  <rect width="1000" height="640" rx="20" fill="#f4f6fa"/>
+
+  <g>
+    <text x="40" y="50" font-size="24" font-weight="700" fill="#101319">The usual way</text>
+    <text x="40" y="78" font-size="17" fill="#5a6372">First listen, then rewrite</text>
+    <g fill="#fff" stroke="#d5dae3" stroke-width="1.5">
+      <rect x="40" y="100" width="180" height="92" rx="14"/><rect x="284" y="100" width="180" height="92" rx="14"/>
+      <rect x="528" y="100" width="180" height="92" rx="14" fill="#fdeeee" stroke="#e9a8a8"/><rect x="772" y="100" width="188" height="92" rx="14"/>
+    </g>
+    <g stroke="#8a93a3" stroke-width="2.5" fill="none"><path d="M224 146H276" marker-end="url(#a)"/><path d="M468 146H520" marker-end="url(#a)"/><path d="M712 146H764" marker-end="url(#a)"/></g>
+    <g text-anchor="middle" fill="#101319">
+      <g font-size="19" font-weight="600"><text x="130" y="141">You speak</text><text x="374" y="141">Speech to text</text><text x="618" y="141">Big LLM</text><text x="866" y="141">Text appears</text></g>
+      <g font-size="15" fill="#5a6372"><text x="130" y="166">and then stop</text><text x="374" y="166">raw words</text><text x="618" y="166" fill="#a83232">writes it all again</text><text x="866" y="166">after you stop</text></g>
+    </g>
+    <text x="40" y="232" font-size="17" fill="#a83232">You wait, and the LLM may change, drop or invent words.</text>
+  </g>
+
+  <path d="M40 268H960" stroke="#d5dae3" stroke-width="1.5"/>
+
+  <g>
+    <text x="40" y="318" font-size="24" font-weight="700" fill="#0b5cd6">Sayline</text>
+    <text x="40" y="346" font-size="17" fill="#5a6372">Everything at once, while you speak</text>
+    <rect x="262" y="368" width="468" height="152" rx="18" fill="#e4eefd" stroke="#a9c8f5" stroke-width="1.5"/>
+    <text x="496" y="506" text-anchor="middle" font-size="15" fill="#0b5cd6">both run on your own computer</text>
+    <g fill="#fff" stroke="#d5dae3" stroke-width="1.5"><rect x="40" y="388" width="180" height="92" rx="14"/><rect x="284" y="388" width="180" height="92" rx="14"/><rect x="528" y="388" width="180" height="92" rx="14"/></g>
+    <rect x="772" y="388" width="188" height="92" rx="14" fill="#101319"/>
+    <g stroke="#0b5cd6" stroke-width="2.5" fill="none"><path d="M224 434H276"/><path d="M468 434H520"/><path d="M712 434H764"/></g>
+    <g fill="#0b5cd6"><path d="M274 428l10 6-10 6z"/><path d="M518 428l10 6-10 6z"/><path d="M762 428l10 6-10 6z"/></g>
+    <g text-anchor="middle" fill="#101319">
+      <g font-size="19" font-weight="600"><text x="130" y="429">You speak</text><text x="374" y="429">Nemotron</text><text x="618" y="429">SmolLM2</text><text x="866" y="429" fill="#fff">Text appears</text></g>
+      <g font-size="15" fill="#5a6372"><text x="130" y="454">and keep going</text><text x="374" y="454">hears the words</text><text x="618" y="454">adds . , ? and lists</text><text x="866" y="454" fill="#aab3c2">while you speak</text></g>
+    </g>
+    <text x="40" y="562" font-size="17" fill="#0b5cd6">Done about 1 second after you stop. The small model never writes text of its own:</text>
+    <text x="40" y="588" font-size="17" fill="#0b5cd6">it only places punctuation and restores the words on your own list.</text>
+  </g>
+</svg>

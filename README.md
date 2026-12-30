@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/Screenshot.png" alt="The Sayline notch: a black panel at the top of the screen with a waveform, a stop button and the live, punctuated transcript" width="560"><br>
+  <img src="docs/assets/sayline.gif" alt="The Sayline notch at the top of the screen: words appear while they are spoken, with punctuation, and a misheard name is put right" width="640"><br>
   <sub>The notch grows with your words and never takes focus from your app.</sub>
 </p>
 
@@ -25,45 +25,31 @@ talk, already with punctuation. Nothing is sent to a cloud.
 
 ## How it is different
 
-The usual way works in two steps. A speech program writes the words. When you stop, a big
-chat model writes the whole text again. That second step can change words, drop words, or add
-words you never said.
+<p align="center">
+  <img src="docs/assets/how-it-works.svg" alt="The usual way: you speak and stop, speech to text gives raw words, a big LLM writes it all again, and the text appears. Sayline: Nemotron hears the words and SmolLM2 formats them, so the text appears while you speak." width="820">
+</p>
 
-Sayline does it differently:
-
-- The text appears while you speak. It is formatted as you go.
-- The small model (SmolLM2, 135M, 145 MB) never writes the text. It only helps to place
-  punctuation, capital letters, line breaks and lists. It also checks whether a misheard word
-  is one of your own listed words.
-- It cannot invent, drop or reorder words.
-- Both models run on your CPU. No GPU, no cloud.
-- Your own corrections work even without the small model. If the small model is missing,
-  you still get the speech engine's text.
-
-| | The usual way | Sayline |
-|---|---|---|
-| When the text appears | After you stop | While you speak |
-| Who writes the text | A big chat model, again | The speech model. The small model only formats |
-| Can it change, drop or invent words? | Yes | It never drops or invents words. It only swaps a misheard word for one on your own list |
+- **No waiting.** The text is formatted while you speak, not after you stop.
+- **No invented words.** The small model never writes text of its own. It places punctuation,
+  capital letters, line breaks and lists, and it can swap a misheard word for one on your own list.
+- **No cloud, no GPU.** Both models are small enough for a normal laptop processor.
 
 ## How fast it is
 
-Measured on a laptop: Intel Core i5-1235U, 16 GB memory, no GPU, Fedora 44, balanced power
-profile, December 2026. The test streamed recorded English speech (LibriSpeech) in real time.
+Measured on a laptop with an Intel Core i5-1235U and 16 GB of memory, without a GPU.
 
-| What | Result |
-|---|---|
-| First words on screen | about 1.1 s after you start speaking |
-| **Finished text in the clipboard** | **about 1 s after you stop** (0.9 to 1.1 s, three dictations of 30 s) |
-| Speech engine done | 0.3 to 0.4 s after you stop |
-| One minute of speech, sent at once | 10 to 15 s (4 to 6 times faster than real time) |
-| Speech model loaded | 1.2 to 1.6 s if used recently (about 3 s in daily use). Stays loaded for 5 minutes |
-| Formatting speed | about 290 words a minute, about twice normal speaking speed |
-| CPU while speaking | about 1.2 of 12 threads, for the speech engine |
-| Memory | about 0.9 GB for the speech engine, 0.3 GB for Sayline |
-| Word errors | 3.2% on 60 test sentences (a small sample) |
+| | |
+|---|---:|
+| First words on screen, after you start speaking | **1.1 s** |
+| Finished text in the clipboard, after you stop | **1 s** |
+| One minute of recorded speech, processed in | **10–15 s** |
+| Speech model loading, first dictation | **1.2–3 s** |
+| Formatting speed, in words per minute (people speak about 150) | **290** |
+| Processor threads used by the speech engine while you speak, of 12 | **1.2** |
+| Memory, both models together | **1.2 GB** |
+| Misheard words, in 60 recorded test sentences | **3.2%** |
 
-A busy computer is slower. These numbers are from a quiet laptop.
+<sub>December 2026, Fedora 44, balanced power profile, LibriSpeech recordings played in real time. A busy computer is slower.</sub>
 
 ## Install (AppImage, any Linux desktop)
 
@@ -108,20 +94,34 @@ Linux, by hand:
 
 ```sh
 curl -fsSL https://github.com/NVIDIA/NeMo-Speech.cpp/raw/main/scripts/install.sh | sh -s -- --version 0.3.0
+export PATH="$HOME/.local/bin:$PATH"
 nemo-speech pull nemotron-en
-./Sayline-*-x86_64.AppImage --fetch-model   # the language model (AppImage)
+./Sayline-*-x86_64.AppImage --fetch-model   # the language model
 ```
 
 macOS, by hand:
 
 ```sh
 curl -fsSL https://github.com/NVIDIA/NeMo-Speech.cpp/raw/main/scripts/install.sh | sh -s -- --version 0.3.0
+export PATH="$HOME/.local/bin:$PATH"
 nemo-speech pull nemotron-en
+mkdir -p "$HOME/Library/Application Support/sayline/models"
+curl -fL -o "$HOME/Library/Application Support/sayline/models/SmolLM2-135M-Q8_0.gguf" \
+  https://huggingface.co/ggml-org/SmolLM2-135M-GGUF/resolve/1076b85d135017971845b19b8d07df1479155988/SmolLM2-135M-Q8_0.gguf
 ```
 
-The language model on macOS is a file download. See [docs/MODELS.md](docs/MODELS.md) for the
-exact commands, the checksums, where each file goes, and what you see when one is missing.
-That page covers Windows too.
+Windows, by hand (PowerShell):
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/NVIDIA/NeMo-Speech.cpp/v0.3.0/scripts/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1 -Version 0.3.0 -Backend cpu -BinaryOnly
+& "$env:LOCALAPPDATA\Programs\NeMoSpeech\bin\nemo-speech.exe" pull nemotron-en
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\sayline\models" | Out-Null
+Invoke-WebRequest https://huggingface.co/ggml-org/SmolLM2-135M-GGUF/resolve/1076b85d135017971845b19b8d07df1479155988/SmolLM2-135M-Q8_0.gguf `
+  -OutFile "$env:LOCALAPPDATA\sayline\models\SmolLM2-135M-Q8_0.gguf"
+```
+
+[docs/MODELS.md](docs/MODELS.md) has the checksums, where each file goes, and what you see when one is missing.
 
 ## Build it yourself
 

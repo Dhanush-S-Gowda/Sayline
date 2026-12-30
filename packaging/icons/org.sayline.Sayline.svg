@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Voice bars that settle into a line of text. -->
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="#0b5cd6"/>
+  <g fill="#fff">
+    <rect x="46" y="99" width="17" height="58" rx="8.5"/>
+    <rect x="75" y="70" width="17" height="116" rx="8.5"/>
+    <rect x="104" y="91" width="17" height="74" rx="8.5"/>
+    <rect x="133" y="109" width="17" height="38" rx="8.5"/>
+  </g>
+  <rect x="162" y="119.5" width="48" height="17" rx="8.5" fill="#b5d3ff"/>
+</svg>

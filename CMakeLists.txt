@@ -55,9 +55,12 @@ if(NOT SAYLINE_CORE_ONLY)
         target_sources(sayline PRIVATE packaging/windows/sayline.rc)
         set_target_properties(sayline PROPERTIES WIN32_EXECUTABLE TRUE)
     elseif(APPLE)
+        target_sources(sayline PRIVATE packaging/macos/Sayline.icns)
+        set_source_files_properties(packaging/macos/Sayline.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
         set_target_properties(sayline PROPERTIES MACOSX_BUNDLE TRUE OUTPUT_NAME Sayline
             MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/Info.plist
             MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+            MACOSX_BUNDLE_ICON_FILE Sayline.icns
             MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION})
     endif()
     install(TARGETS sayline RUNTIME DESTINATION bin BUNDLE DESTINATION .)

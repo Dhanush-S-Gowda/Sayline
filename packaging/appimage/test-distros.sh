@@ -130,7 +130,8 @@ one() {
         echo "PACKAGES $packages"
         install "$packages" >/dev/null || echo "RESULT libs-install FAIL $packages"
     fi
-    install curl >/dev/null || echo "RESULT curl-install FAIL"
+    # Every desktop has the certificates; these small images do not.
+    install curl ca-certificates >/dev/null || echo "RESULT curl-install FAIL"
     as_user sh /t/plain.sh ready
     as_user sh /t/plain.sh fetch
     if install "$(x11_packages)" > "$logs/$distro.x11.log" 2>&1; then
