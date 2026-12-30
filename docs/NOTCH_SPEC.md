@@ -300,7 +300,7 @@ notch, the clipboard and the paste. Everything else is the same.
 `LiveFormatter` in `engine/live_formatter.h`; one thread only.
 - Never drops, adds or reorders words. It may change punctuation, line breaks
   and the case of a first letter, turn a spoken number that starts a list item
-  into `1.`, and replace heard words by a listed word or a correction.
+  into `1.`, and replace heard words by a listed word, a correction or a word that sounds alike.
 - Corrections (`heard = written`) are always applied, with or without the language
   model. A heard word matches whatever its capitals; the written word is kept as listed. The controller applies the same
   corrections to the recogniser's text when the model is missing or fails.
@@ -321,6 +321,20 @@ notch, the clipboard and the paste. Everything else is the same.
 - A capital that the model puts on one of about 35 common opening words (such as "the",
   "and", "so", "now") in the middle of a sentence is removed, unless a sentence end fits
   nearly as well.
+- Every decision (punctuation, list, paragraph, listed word) is made with at least 4
+  following words. In a pause or at the end fewer may exist; what a pause decided is
+  decided again when more words arrive. Text committed during speech does not change.
+- A list item's blank line: at every word inside an item the model compares "the item goes
+  on" with a new paragraph, on 8 following words; the fixed closing phrases still count.
+- A "one" also starts a list when a "two" follows within 16 words and the model accepts the
+  list; "one of", "at two" and the like are numbers.
+- Ordinary misheard words ("there"/"their") are exchanged for a word that sounds alike, from
+  a fixed list of pairs (`kSoundAlikes`). The model scores both in the sentence, with 30 words
+  before and 4 after; the other word must win by 2 nats if it sounds the same, by 5 if nearly
+  the same. Never exchanged: negations, words with a capital, listed words, words taught by a
+  correction, and the spoken "one", "two", "four", "eight", which may number a list. Pairs
+  that read well either way but differ in meaning (is/was, he/we, a/the) are not in the list.
+  `sayline-format --trace --all` and `model/live.py --all` show every score.
 - At most 200 listed words (`kMaxListed`) of 64 bytes each (`kMaxListedBytes`) are
   used, in file order. Comments, blanks and duplicates do not count. The rest is
   counted by `parseWordList(text, &ignored)` and logged as `words.limit`, without the words.

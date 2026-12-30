@@ -46,6 +46,7 @@ public:
     Lm(const Lm &) = delete;
     Lm &operator=(const Lm &) = delete;
 
+    size_t tokensRun() const { return m_tokensRun; }  // the work done so far
     Tokens encode(const std::string &text) const;
     std::string piece(int token) const;
     int vocabSize() const { return m_vocabSize; }
@@ -74,6 +75,7 @@ private:
     double logprob(int item, int token) const;
     int takeSeq();
     std::string m_endText;
+    size_t m_tokensRun = 0;
     int m_startId = 0, m_vocabSize = 0;
     std::vector<int> m_freeSeqs;
     std::vector<Context> m_slots;

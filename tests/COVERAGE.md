@@ -219,6 +219,10 @@ P = policy_test.cjs, L = wordlist_test.cpp, A = audio_test.cpp. **Not automated*
 | Comments, blanks, duplicates do not count; ignored count | U wordLimits |
 | words.limit logged, without the words | C theWordListIsLimitedAndOnlyCountsAreLogged, aListWithinTheLimitsIsNotReported |
 | Result independent of update splitting (no loss/repeat) | M incremental, random, determinism |
+| 4 following words before anything is written; a pause is decided again | M context |
+| Leaving a list, an item's second sentence stays, starting a list from "one ... two" | M listbreaks; tests/engine/list_eval.py on eval/lists_*.txt (not in ctest) |
+| Ordinary misheard sound-alikes are put right; right ones, taught words and negations stay | M soundalikes |
+| Work per word does not grow with length (model tokens, not time) | M long |
 | Ownership while building | not a behaviour |
 
 ## Startup

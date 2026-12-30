@@ -115,6 +115,7 @@ void Lm::decode(const std::vector<Item> &items) {
     llama_batch batch{};
     batch.n_tokens = n; batch.token = tokens.data(); batch.pos = pos.data();
     batch.n_seq_id = counts.data(); batch.seq_id = seqPtrs.data(); batch.logits = outs.data();
+    m_tokensRun += size_t(n);
     if (llama_decode(m_ctx, batch) != 0) throw std::runtime_error("The language model could not process the text.");
 }
 Dist Lm::distribution(int item) const {

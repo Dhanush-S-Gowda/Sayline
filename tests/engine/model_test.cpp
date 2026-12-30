@@ -290,15 +290,17 @@ static void longText(const std::string &model) {
     LiveFormatter f(model, {}, cores(4));
     f.reset();
     constexpr size_t kChunk = 10;
-    std::vector<double> seconds;
+    std::vector<double> seconds, tokens;
     std::string prefix;
     size_t previous = 0;
     for (size_t n = 0; n < all.size();) {
         const size_t end = std::min(n + kChunk, all.size());
         for (; n < end; ++n) prefix += (prefix.empty() ? "" : " ") + all[n];
         const auto t = std::chrono::steady_clock::now();
+        const size_t before = f.work();
         f.setTranscript(prefix, false);
         drain(f);
+        tokens.push_back(double(f.work() - before));
         seconds.push_back(std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count());
         CHECK_MSG(f.formatted().size() >= previous, "formatted text shrank while words were only appended");
         previous = f.formatted().size();
@@ -309,11 +311,13 @@ static void longText(const std::string &model) {
     CHECK_WORDS(prefix, f.finish());
     // Cost per word must not grow with the length. Compare two late stretches, after
     // the context window has filled: words 400-750 and words 1150-1500.
-    double early = 0, late = 0;
-    for (size_t i = 40; i < 75; ++i) early += seconds[i];
-    for (size_t i = 115; i < 150; ++i) late += seconds[i];
-    std::cerr << "350 words: early " << early << " s, late " << late << " s" << std::endl;
-    CHECK_MSG(late < early * 2.0 + 1.0, "slows down with length: " << early << " s -> " << late << " s");
+    // Work, not time: other jobs on a shared machine change the time.
+    double early = 0, late = 0, earlySeconds = 0, lateSeconds = 0;
+    for (size_t i = 40; i < 75; ++i) { early += tokens[i]; earlySeconds += seconds[i]; }
+    for (size_t i = 115; i < 150; ++i) { late += tokens[i]; lateSeconds += seconds[i]; }
+    std::cerr << "350 words: early " << early << " tokens, " << earlySeconds << " s; late " << late << " tokens, "
+              << lateSeconds << " s" << std::endl;
+    CHECK_MSG(early > 0 && late < early * 1.5, "slows down with length: " << early << " -> " << late << " tokens");
 }
 
 // The only replacements the listed-word cases may make: these heard spellings
@@ -698,11 +702,95 @@ static void quality(const std::string &model) {
     CHECK_MSG(met * 100 >= total * 80, "quality " << met << "/" << total << " is below 80%");
 }
 
+// Nothing is written before 4 following words exist, except in a pause, and
+// what a pause decided is decided again once there are more words.
+static void context(const std::string &model) {
+    LiveFormatter f(model, {}, cores(2));
+    const std::string text = "we tested the new build on two machines and it worked on both of them "
+                             "so we will ship it on friday if nothing else breaks before then";
+    const auto words = splitWords(text);
+    f.reset();
+    std::string previous;
+    for (size_t n = 1; n <= words.size(); ++n) {
+        f.setTranscript(joinWords(words, 0, n), false); drain(f);
+        CHECK_MSG(runs(f.formatted()).size() + 4 <= std::max<size_t>(n, 4), "wrote too early at word " << n << ": " << f.formatted());
+        CHECK_MSG(f.formatted().compare(0, previous.size(), previous) == 0, "committed text changed: " << previous);
+        previous = f.formatted();
+    }
+    f.setTranscript(text, true); drain(f);
+    const auto once = f.finish();
+    for (size_t at : {size_t(3), size_t(12), size_t(17)}) {
+        f.reset();
+        f.setTranscript(joinWords(words, 0, at), true); drain(f);  // a pause
+        CHECK_EQ(runs(f.formatted()).size(), at);                   // shown, but provisional
+        f.setTranscript(text, true); drain(f);
+        CHECK_EQ(f.finish(), once);
+    }
+}
+
+// Leaving a list and starting one, however the words arrive.
+static void listBreaks(const std::string &model) {
+    LiveFormatter f(model, {}, cores(2));
+    const std::pair<const char *, const char *> cases[] = {
+        {"i have two points one the app is too slow two the text is too small i think we should start with the first one because it is easier", "\n\nI think"},
+        {"my key points are one we need more testers two the design is not final apart from that everything is going well and i am happy with the team", "\n\nApart from"},
+        {"first the steps one open the settings two click on install that is all you have to do and then you can start dictating", "\n\nThat is all"},
+        {"there are three things to buy one milk two bread three eggs please also call the plumber when you get home", "\n\nPlease also"},
+        {"there are three things to buy one milk two bread three eggs please also call the plumber when you get home", "\n2. Bread"},
+    };
+    for (const auto &[text, want] : cases)
+        for (const auto &out : {whole(f, text), wordByWord(f, text)}) CHECK_MSG(out.find(want) != std::string::npos, out);
+    const std::string twice = "i have two requests one please send me the slides two please invite omar to the call he has worked with this client before";
+    const auto out = whole(f, twice);  // the item's own second sentence stays in it
+    CHECK_MSG(out.find("\n\nHe") == std::string::npos, out);
+    for (const char *text : {"one of the engineers said that the two systems are not compatible",
+                             "it takes one or two days to arrive you can track it online"}) {
+        const auto plain = whole(f, text);
+        CHECK_MSG(plain.find("1.") == std::string::npos, plain);
+    }
+}
+
+// Ordinary misheard words are put right, in whatever steps the words arrive;
+// right ones, spoken list numbers, listed and taught words stay.
+static void soundAlikes(const std::string &model) {
+    LiveFormatter f(model, {}, cores(2));
+    const std::pair<const char *, const char *> wrong[] = {
+        {"please right the report and send it to the client before friday", "please write the report and send it to the client before friday"},
+        {"we will meet at there office tomorrow morning to talk about it", "we will meet at their office tomorrow morning to talk about it"},
+        {"i can here you very well now so please go on", "i can hear you very well now so please go on"},
+    };
+    for (const auto &[heard, want] : wrong) {
+        CHECK_WORDS(want, whole(f, heard));
+        const auto words = splitWords(heard);  // wordByWord() would insist on the heard words
+        f.reset();
+        for (size_t n = 1; n <= words.size(); ++n) { f.setTranscript(joinWords(words, 0, n), false); drain(f); }
+        f.setTranscript(heard, true); drain(f);
+        CHECK_WORDS(want, f.finish());
+    }
+    const std::string fine = "i can't see their house from here and there is no way to know whether you're right about it";
+    std::vector<Choice> seen;
+    f.setTrace([&](const Choice &c) { seen.push_back(c); }, true);
+    CHECK_WORDS(fine, whole(f, fine));
+    CHECK_WORDS(fine, wordByWord(f, fine));
+    CHECK(!seen.empty());
+    for (const auto &c : seen) {
+        CHECK_MSG(!c.accepted, c.heard << " -> " << c.written);
+        CHECK_MSG(c.heard != "can't" && c.heard != "no" && c.written != "no" && c.written != "not", c.heard << " -> " << c.written);
+        if (!c.provisional) CHECK_EQ(splitWords(c.right).size(), size_t(4));
+    }
+    // The first word has nothing before it.
+    for (const char *text : {"it's been on only two of the lists so far", "by quick marches through these mountains they came to the river"})
+        CHECK_WORDS(text, whole(f, text));
+    LiveFormatter taught(model, {"wright = right"}, cores(2));
+    CHECK_WORDS("please right the report and send it to the client before friday",
+                whole(taught, "please wright the report and send it to the client before friday"));
+}
+
 int main(int argc, char **argv) {
     const std::map<std::string, void (*)(const std::string &)> suites{
         {"invariant", invariant}, {"incremental", incremental}, {"revisions", revisions}, {"edges", edges},
         {"sessions", sessions}, {"corrected", corrected}, {"numbers", numbers}, {"listend", listEnd}, {"determinism", determinism}, {"long", longText}, {"listed", listed}, {"quality", quality}, {"commands", commands}, {"fulllist", fullList},
-        {"random", randomWords}, {"heardlisted", heardListed}, {"unused", unusedEntries}, {"listitems", listItems}, {"listformat", listFormat}};
+        {"random", randomWords}, {"context", context}, {"listbreaks", listBreaks}, {"soundalikes", soundAlikes}, {"heardlisted", heardListed}, {"unused", unusedEntries}, {"listitems", listItems}, {"listformat", listFormat}};
     const auto it = argc == 2 ? suites.find(argv[1]) : suites.end();
     if (it == suites.end()) { std::cerr << "usage: engine_model_test SUITE" << std::endl; return 2; }
     const auto model = requireModel();

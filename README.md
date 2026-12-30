@@ -31,7 +31,8 @@ talk, already with punctuation. Nothing is sent to a cloud.
 
 - **No waiting.** The text is formatted while you speak, not after you stop.
 - **No invented words.** The small model never writes text of its own. It places punctuation,
-  capital letters, line breaks and lists, and it can swap a misheard word for one on your own list.
+  capital letters, line breaks and lists. It can also swap a misheard word for one that sounds
+  the same ("there" for "their") or for a word on your own list, if that fits the sentence better.
 - **No cloud, no GPU.** Both models are small enough for a normal laptop processor.
 
 ## How fast it is

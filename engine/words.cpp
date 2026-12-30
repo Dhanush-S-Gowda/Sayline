@@ -20,7 +20,7 @@ cst_lexicon *cmu_lex_init(void);
 
 namespace sayline {
 namespace {
-constexpr int kLeft = 30, kRight = 3;  // words the model sees before and after
+constexpr int kLeft = 30, kRight = 4;  // words the model sees before and after
 std::string lower(std::string s) { for (char &c : s) if (c >= 'A' && c <= 'Z') c += 32; return s; }
 // Remove any of `marks` (UTF-8 strings) from the start or the end.
 std::string strip(std::string s, const std::vector<std::string> &marks, bool front) {
@@ -233,16 +233,102 @@ bool WordCorrector::candidate(const std::vector<std::string> &words, size_t i, C
     }
     return best.distance <= 1;
 }
-double WordCorrector::gain(const std::vector<std::string> &left, const Candidate &c, const std::string &right) {
-    std::vector<std::string> recent(left.end() - long(std::min(left.size(), size_t(kLeft))), left.end());
-    for (auto &w : recent) if (w.size() > 64) w = "…";  // an endless "word" would fill the model's memory
-    const auto before = joinWords(recent);
-    const std::string space = left.empty() ? "" : " ", after = right.empty() || right.size() > 256 ? "" : " " + right;
-    // Only this name: with others next to it, right and wrong swaps score closer together.
-    m_lm.setPreamble(1, nameList({c.name}) + "\n\n");
+std::pair<double, double> WordCorrector::scores(const std::string &preamble, const std::string &before,
+        const std::string &heard, const std::string &written, const std::string &right) {
+    const std::string space = before.empty() ? "" : " ", after = right.empty() || right.size() > 256 ? "" : " " + right;
+    m_lm.setPreamble(1, preamble);
     m_lm.context(1, before);
-    const auto lps = m_lm.continuations(1, {space + c.heard + after, space + c.listed + after});
-    return lps[1] - lps[0];
+    const auto lps = m_lm.continuations(1, {space + heard + after, space + written + after});
+    return {lps[0], lps[1]};
+}
+namespace {
+// The last kLeft words before `end`.
+std::string leftContext(const std::vector<std::string> &words, size_t end) {
+    std::vector<std::string> recent(words.begin() + long(end - std::min(end, size_t(kLeft))), words.begin() + long(end));
+    for (auto &w : recent) if (w.size() > 64) w = "…";  // an endless "word" would fill the model's memory
+    return joinWords(recent);
+}
+// Words that sound the same or nearly so, the pairs speech recognisers confuse.
+// Written for Sayline and checked against Flite's pronunciations. No negations, and no
+// pairs where a wrong choice reads well but says something else (is/was, he/we).
+const char *const kSoundAlikes[] = {
+    "to too two", "there their they're", "your you're", "its it's", "then than", "our hour are", "hear here",
+    "new knew", "by buy bye", "for four fore", "one won", "ate eight", "see sea", "be bee", "right write rite",
+    "where wear ware were we're", "weather whether", "which witch", "would wood", "through threw",
+    "passed past", "peace piece", "plain plane", "principal principle", "rain reign rein", "sail sale",
+    "scene seen", "son sun", "some sum", "stair stare", "steal steel", "tail tale", "waist waste",
+    "wait weight", "way weigh", "weak week", "whole hole", "accept except", "affect effect", "allowed aloud",
+    "altar alter", "bare bear", "base bass", "beat beet", "been bean bin", "berry bury", "blew blue",
+    "board bored", "brake break", "cell sell", "cent sent scent", "cite site sight", "coarse course",
+    "council counsel", "dear deer", "die dye", "fair fare", "feat feet", "flour flower", "forth fourth",
+    "grate great", "groan grown", "guessed guest", "hair hare", "heal heel", "heard herd", "higher hire",
+    "him hymn", "knight night", "lead led", "loan lone", "made maid", "mail male", "main mane", "meat meet",
+    "missed mist", "morning mourning", "or oar ore", "pail pale", "pain pane", "pair pear",
+    "patience patients", "pause paws", "peak peek", "peer pier", "pray prey", "presence presents", "rap wrap",
+    "read red reed", "ring wring", "road rode rowed", "role roll", "root route", "rose rows", "sole soul",
+    "stake steak", "stationary stationery", "suite sweet", "toe tow", "vain vein", "wail whale", "wave waive",
+    "war wore", "warn worn", "in inn", "hall haul", "horse hoarse", "idle idol", "marshal martial",
+    "medal meddle", "might mite", "miner minor", "muscle mussel", "pole poll", "pore pour", "profit prophet",
+    "aunt ant", "air heir", "aisle isle i'll", "all awl", "ball bawl", "band banned", "billed build",
+    "boarder border", "bough bow", "boy buoy", "bread bred", "bridal bridle", "capital capitol",
+    "ceiling sealing", "cereal serial", "chews choose", "chord cord", "creak creek", "cue queue",
+    "current currant", "dew due do", "earn urn", "fir fur", "flea flee", "flew flu", "foul fowl", "gait gate",
+    "genes jeans", "key quay", "leak leek", "lessen lesson", "maize maze", "manner manor", "seam seem",
+    "sew so sow", "shear sheer", "side sighed", "soar sore", "straight strait", "taught taut", "tea tee",
+    "team teem", "tide tied", "throne thrown", "while wile", "whine wine", "yoke yolk", "you yew", "of off",
+    "lose loose", "quiet quite", "and an", "in and", "this these", "his is", "as has",
+    "of have", "lay lie", "rise raise", "desert dessert", "later latter", "advice advise", "breath breathe",
+    "choose chose", "conscious conscience", "device devise", "thought though taught", "from form",
+    "trail trial", "angel angle", "personal personnel", "access excess", "adapt adopt",
+    "he's his", "on an", "we'll will well", "who's whose",
+    "than that",};
+}  // namespace
+
+bool WordCorrector::soundAlike(const std::vector<std::string> &before, const std::vector<std::string> &words, size_t i,
+                               std::string &written) {
+    static const std::map<std::string, std::set<std::string>> alike = [] {
+        std::map<std::string, std::set<std::string>> m;
+        for (const char *line : kSoundAlikes)
+            for (const auto &a : splitWords(line))
+                for (const auto &b : splitWords(line)) if (a != b) m[a].insert(b);
+        return m;
+    }();
+    const auto it = alike.find(words[i]);
+    const auto left = leftContext(before, before.size()), right = joinWords(words, i + 1, i + 1 + size_t(kRight));
+    const auto key = left + "\n" + words[i] + "\n\n" + right;
+    auto known = m_alike.find(key);
+    if (known == m_alike.end()) {
+        Choice best{i, "sound", words[i], "", left, right};
+        double top = -1e300;
+        for (const auto &other : it->second) {
+            auto heard = words[i], instead = other;
+            // The first word: the model expects a capital, and without one its choice is poor.
+            if (left.empty()) { capitalize(heard); capitalize(instead); }
+            const auto s = scores("", left, heard, instead, right);
+            const double need = sound(words[i]) == sound(other) ? soundMargin : nearSoundMargin;
+            if (s.second - s.first - need > top) {
+                top = s.second - s.first - need;
+                best.written = other; best.heardScore = s.first; best.writtenScore = s.second; best.margin = need;
+            }
+        }
+        best.scored = true;
+        best.accepted = top > 0;
+        best.provisional = i + 1 + size_t(kRight) > words.size();
+        if (trace && (best.accepted || traceKept)) trace(best);
+        known = m_alike.emplace(key, best.accepted ? best.written : "").first;
+    }
+    written = known->second;
+    return !written.empty();
+}
+bool WordCorrector::mayBeAlike(const std::string &word) const {
+    static const std::set<std::string> all = [] {
+        std::set<std::string> m;
+        for (const char *line : kSoundAlikes) for (const auto &w : splitWords(line)) m.insert(w);
+        // Spoken list numbers: whether "two" opens an item is decided later, as a list.
+        for (const char *w : {"one", "two", "four", "eight"}) m.erase(w);
+        return m;
+    }();
+    return all.count(word) && !m_spellings.count(word) && !m_keep.count(word);
 }
 WordCorrector::Result WordCorrector::apply(const std::vector<std::string> &words, int stable, bool flush) {
     Result r{{}, -1};
@@ -256,6 +342,11 @@ WordCorrector::Result WordCorrector::apply(const std::vector<std::string> &words
                 if (candidate(words, j, later) && later.distance < c.distance) have = false;
         if (!have || c.heard == c.listed) {
             const size_t n = have ? size_t(c.length) : 1;
+            if (!have && r.stable < 0 && mayBeAlike(words[i])) {
+                if (int(i) + 1 + kRight > stable && !flush) { r.stable = int(r.words.size()); continue; }  // wait for more words
+                std::string written;
+                if (soundAlike(r.words, words, i, written)) { r.words.push_back(written); ++i; continue; }
+            }
             for (size_t k = 0; k < n; ++k) r.words.push_back(words[i + k]);
             i += n;
             continue;
@@ -265,19 +356,32 @@ WordCorrector::Result WordCorrector::apply(const std::vector<std::string> &words
         const auto letters = lower(c.listed), said = lower(c.heard);
         const auto closed = [](std::string s) { s.erase(std::remove(s.begin(), s.end(), ' '), s.end()); return s; };
         if (c.length > 1 && closed(said).size() >= 6 && closed(said) == closed(letters) && said != letters) {
+            if (trace && m_reported.insert(std::to_string(i) + "\n" + c.heard).second)
+                trace({i, "joined", c.heard, c.listed, leftContext(r.words, r.words.size()),
+                       joinWords(words, end, end + size_t(kRight)), 0, 0, 0, false, true});
             for (const auto &w : splitWords(c.listed)) r.words.push_back(w);
             i = end;
             continue;
         }
         const auto key = lower(joinWords(r.words, r.words.size() > 8 ? r.words.size() - 8 : 0)) + "\n" + lower(c.heard) + "\n" + c.listed;
         auto it = m_decided.find(key);
+        bool use = false;
         if (it == m_decided.end()) {
             if (int(end) + kRight > stable && !flush) { r.stable = int(r.words.size()); continue; }  // wait for more words
             // Only the capitals differ: keep lower case only if clearly right (Mark / mark).
             const double need = lower(c.heard) == lower(c.listed) ? -caseMargin : c.distance <= nearDistance ? margin : farMargin;
-            it = m_decided.emplace(key, gain(r.words, c, joinWords(words, end, end + size_t(kRight))) > need).first;
+            // Only this name: with others next to it, right and wrong swaps score closer together.
+            const auto before = leftContext(r.words, r.words.size()), right = joinWords(words, end, end + size_t(kRight));
+            const auto s = scores(nameList({c.name}) + "\n\n", before, c.heard, c.listed, right);
+            const bool accept = s.second - s.first > need;
+            if (trace) trace({i, "listed", c.heard, c.listed, before, right, s.first, s.second, need, true, accept,
+                              end + size_t(kRight) > words.size()});
+            // Decided in a pause with too few words after it: ask again when there are more.
+            if (end + size_t(kRight) <= words.size()) it = m_decided.emplace(key, accept).first;
+            else use = accept;
         }
-        if (it->second) for (const auto &w : splitWords(c.listed)) r.words.push_back(w);
+        if (it != m_decided.end()) use = it->second;
+        if (use) for (const auto &w : splitWords(c.listed)) r.words.push_back(w);
         else for (size_t k = i; k < end; ++k) r.words.push_back(words[k]);
         i = end;
     }
