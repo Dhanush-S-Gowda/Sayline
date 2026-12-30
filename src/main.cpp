@@ -76,6 +76,12 @@ int main(int argc, char **argv) {
         return 0;
     }
     desktop::beforeApplication();
+#ifdef Q_OS_LINUX
+    // These show no window, so they must also work without a display.
+    for (int i = 1; i < argc; ++i)
+        for (const char *name : {"--quit", "-h", "--help", "--help-all"})
+            if (QByteArray(argv[i]) == name) qputenv("QT_QPA_PLATFORM", "offscreen");
+#endif
     QGuiApplication app(argc, argv);
     app.setOrganizationName("Sayline");
     app.setApplicationName("sayline");

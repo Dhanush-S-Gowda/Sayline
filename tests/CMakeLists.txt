@@ -94,6 +94,9 @@ sayline_test(qt-kwin-bridge desktop 30)
 
 add_test(NAME startup-exit COMMAND sayline --smoke-test)
 sayline_test(startup-exit desktop 30)
+# What shows no window works without a display (--quit also needs a session bus).
+add_test(NAME no-display COMMAND env -u QT_QPA_PLATFORM $<TARGET_FILE:sayline> --help)
+sayline_test(no-display desktop 30)
 
 add_test(NAME paste-setting COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/paste_cli_test.sh" $<TARGET_FILE:sayline>)
 sayline_test(paste-setting desktop 120)
