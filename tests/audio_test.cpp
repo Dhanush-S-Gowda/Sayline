@@ -78,7 +78,10 @@ public:
             while (auto *s = ws.nextPendingConnection()) accept(s);
         });
     }
-    ~FakeServer() override { stopListening(); }
+    ~FakeServer() override {
+        stopListening();
+        for (const auto &s : std::as_const(accepted)) delete s.data();  // QWebSocketServer leaves them to us
+    }
     bool listen(quint16 port = 0) { return tcp.listen(QHostAddress::LocalHost, port); }
     bool listening() const { return tcp.isListening(); }
     void stopListening() {
@@ -150,7 +153,9 @@ private:
             word(*c, QString("w%1").arg(qRound((first - 1) * 3.0 / (kBlock / 2))));
         }
     }
+    QList<QPointer<QWebSocket>> accepted;
     void accept(QWebSocket *socket) {
+        accepted << socket;
         auto c = std::make_shared<Connection>();
         c->socket = socket;
         c->how = connections.size() < plan.size() ? plan[connections.size()] : otherwise;
