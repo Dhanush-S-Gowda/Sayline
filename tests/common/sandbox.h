@@ -82,6 +82,7 @@ private:
         qunsetenv("YDOTOOL_SOCKET");
         qunsetenv("SAYLINE_WORDS");
         qunsetenv("SAYLINE_TERMINAL_CLASSES");
+        qputenv("SAYLINE_PORT", "1");
         installTools();
         guard();
     }

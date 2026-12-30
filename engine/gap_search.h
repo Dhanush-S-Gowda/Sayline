@@ -21,6 +21,9 @@ std::vector<std::string> splitWords(const std::string &text);
 std::string joinWords(const std::vector<std::string> &words, size_t from = 0, size_t to = size_t(-1));
 std::string withoutPossessive(const std::string &word);
 bool isPronounI(const std::string &word);  // I, I'm, I'd ...
+// Makes the first letter a capital: ASCII, Latin-1 and Latin Extended-A in
+// UTF-8, whatever the locale. Anything else stays as it is.
+void capitalize(std::string &word);
 
 class GapSearch {
 public:

@@ -4,7 +4,7 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 set(_box "${CMAKE_CURRENT_BINARY_DIR}/box")
 function(sayline_test name label timeout)
     set_tests_properties(${name} PROPERTIES TIMEOUT ${timeout} LABELS "${label}" ENVIRONMENT
-        "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent;WAYLAND_DISPLAY=;DISPLAY=;HOME=${_box}/${name}/home;XDG_STATE_HOME=${_box}/${name}/state;XDG_CONFIG_HOME=${_box}/${name}/config;XDG_DATA_HOME=${_box}/${name}/data")
+        "SAYLINE_PORT=1;QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent;WAYLAND_DISPLAY=;DISPLAY=;HOME=${_box}/${name}/home;XDG_STATE_HOME=${_box}/${name}/state;XDG_CONFIG_HOME=${_box}/${name}/config;XDG_DATA_HOME=${_box}/${name}/data")
 endfunction()
 
 add_executable(protocol-test protocol_test.cpp ${PROJECT_SOURCE_DIR}/src/transcript.cpp ${PROJECT_SOURCE_DIR}/src/pastekeys.cpp)
@@ -52,9 +52,16 @@ include(engine/engine_tests.cmake)
 
 add_executable(controller-test controller_test.cpp common/sandbox.h)
 target_include_directories(controller-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(controller-test PRIVATE sayline-core Qt6::Test)
+target_link_libraries(controller-test PRIVATE sayline-core Qt6::Gui Qt6::Test)
 add_test(NAME controller COMMAND controller-test)
 sayline_test(controller controller 600)
+
+find_package(Qt6 REQUIRED COMPONENTS Network WebSockets Gui)
+add_executable(audio-test audio_test.cpp common/sandbox.h)
+target_include_directories(audio-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(audio-test PRIVATE sayline-core Qt6::Network Qt6::WebSockets Qt6::Gui Qt6::Test)
+add_test(NAME audio COMMAND audio-test)
+sayline_test(audio controller 600)
 
 find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Qml)
 add_executable(window-test window_test.cpp common/sandbox.h)
@@ -80,3 +87,6 @@ sayline_test(qt-kwin-bridge desktop 30)
 
 add_test(NAME startup-exit COMMAND sayline --smoke-test)
 sayline_test(startup-exit desktop 30)
+
+add_test(NAME paste-setting COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/paste_cli_test.sh" $<TARGET_FILE:sayline>)
+sayline_test(paste-setting desktop 120)

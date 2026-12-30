@@ -11,6 +11,7 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -21,7 +22,7 @@
 #include <QNetworkReply>
 #include <QSaveFile>
 #include <QStandardPaths>
-#include <QTcpServer>
+#include <QTcpSocket>
 #include <QtEndian>
 #include <algorithm>
 #include <cmath>
@@ -31,25 +32,39 @@
 
 namespace {
 constexpr auto host = "127.0.0.1";
-constexpr int port = 18080;
+int serverPort() {
+    const int port = qEnvironmentVariableIntValue("SAYLINE_PORT");
+    return port > 0 && port < 65536 ? port : 18080;
+}
+// With its 8 header bytes a frame is 2048 bytes. nemo-speech drops the connection
+// when a frame header straddles its 4096-byte read buffer.
+constexpr qsizetype chunkBytes = 2040;
+constexpr int quietLimit = 10000;  // ms without any message from the server
 QString historyPath() {
     return stateDirectory() + "/transcripts";
 }
 void pruneHistory() { pruneSessionHistory(); }
-// The user's words, read at every session start.
-std::vector<std::string> readWords() {
+// The user's word list. Creates the default one if it is missing.
+QString wordsPath() {
     auto path = qEnvironmentVariable("SAYLINE_WORDS");
-    if (path.isEmpty())
+    const bool standard = path.isEmpty();  // only the default file is ever created
+    if (standard)
         path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/sayline/words.txt";
     QFile file(path);
-    if (!file.exists()) {
+    if (standard && !file.exists()) {
         QDir().mkpath(QFileInfo(path).absolutePath());
         if (file.open(QIODevice::WriteOnly | QIODevice::NewOnly, QFile::ReadOwner | QFile::WriteOwner)) {
             file.write("# Names and terms Sayline should spell your way, one per line.\n"
-                       "# Lines starting with # are ignored. At most 200 entries of 64 letters are used.\n");
+                       "# Lines starting with # are ignored. At most 200 entries of 64 bytes are used.\n"
+                       "Sayline\n");
             file.close();
         }
     }
+    return path;
+}
+// Read at every session start.
+std::vector<std::string> readWords() {
+    QFile file(wordsPath());
     if (!file.open(QIODevice::ReadOnly)) return {};
     constexpr qsizetype limit = 1 << 20;
     auto text = file.read(limit + 1);
@@ -89,7 +104,7 @@ Controller::Controller(QObject *parent, FormatterFactory factory)
     m_historyTimer.start();
     connect(&m_focusDeadline, &QTimer::timeout, this, [this] {
         if (m_phase == WaitingForFocus)
-            fail("KWin has not reported the focused app. See sayline.log for bridge diagnostics.");
+            fail("KWin integration did not connect. See sayline.log for bridge diagnostics.");
     });
     connect(&m_clipboard, &ClipboardWriter::ready, this, [this] {
         if (m_phase != Pasting) { m_injecting = false; return; }
@@ -105,6 +120,17 @@ Controller::Controller(QObject *parent, FormatterFactory factory)
     m_idle.setSingleShot(true);
     m_idle.setInterval(300000);
     m_deadline.setSingleShot(true);
+    m_retry.setSingleShot(true);
+    m_retry.setInterval(300);  // time for a dying server to be seen as gone
+    m_tail.setSingleShot(true);
+    m_tail.setInterval(250);
+    m_emptyCap.setSingleShot(true);
+    m_emptyCap.setInterval(quietLimit);
+    connect(&m_retry, &QTimer::timeout, this, &Controller::reconnect);
+    connect(&m_tail, &QTimer::timeout, this, [this] { readAudio(); stopAudio(); pump(); });
+    connect(&m_emptyCap, &QTimer::timeout, this, [this] {
+        if (m_phase == Finalizing && heard().trimmed().isEmpty()) finishSession();
+    });
     m_keyDeadline.setSingleShot(true);
     m_keyDeadline.setInterval(5000);
     m_killTimer.setSingleShot(true);
@@ -134,7 +160,8 @@ Controller::Controller(QObject *parent, FormatterFactory factory)
             m_lastError = "Finalization timed out; partial text may be incomplete.";
             qWarning().noquote() << m_lastError;
             finishSession();
-        } else fail("Speech connection timed out. Press Ctrl+Space to close and retry.");
+        } else if (m_phase == Listening) connectionLost("Speech connection timed out.");
+        else fail("Speech connection timed out. Press Ctrl+Space to close and retry.");
     });
     connect(&m_killTimer, &QTimer::timeout, this, [this] {
         if (m_backend.state() != QProcess::NotRunning) m_backend.kill();
@@ -171,16 +198,24 @@ Controller::Controller(QObject *parent, FormatterFactory factory)
         m_ready = false;
         runtimeEvent("backend.exit", {{"code", code}});
         if (m_phase == Exiting) { m_killTimer.stop(); QCoreApplication::quit(); }
-        else if (m_phase != Formatting && m_phase != Pasting) { qWarning().noquote() << m_backendLog; fail(QString("nemo-speech exited (%1). Press Ctrl+Space to close and retry.").arg(code)); }
+        else if (m_phase != Formatting && m_phase != Pasting) {
+            qWarning().noquote() << m_backendLog;
+            const auto message = QString("nemo-speech exited (%1). Press Ctrl+Space to close and retry.").arg(code);
+            // In a dictation it is started again, like any other lost connection.
+            if (m_phase == Listening || m_phase == Finalizing) connectionLost(message);
+            else fail(message);
+        }
     });
     connect(&m_socket, &QWebSocket::textMessageReceived, this, &Controller::handleMessage);
+    connect(&m_socket, &QWebSocket::bytesWritten, this, &Controller::pump);
     connect(&m_socket, &QWebSocket::disconnected, this, [this] {
-        if (m_phase == Listening || m_phase == Connecting) fail("Speech server disconnected.");
-        else if (m_phase == Finalizing) finishSession();
+        if (m_phase == Connecting) fail("Speech server disconnected.");
+        else connectionLost("Speech server disconnected.");
     });
     connect(&m_socket, &QWebSocket::errorOccurred, this, [this](QAbstractSocket::SocketError) {
-        if (m_phase == Connecting || m_phase == Listening || m_phase == Finalizing)
-            fail("Speech connection failed: " + m_socket.errorString());
+        const auto message = "Speech connection failed: " + m_socket.errorString();
+        if (m_phase == Connecting) fail(message);
+        else connectionLost(message);
     });
     // The text is already in the clipboard, so a paste failure is not an error.
     connect(&m_keyDeadline, &QTimer::timeout, this, [this] {
@@ -243,7 +278,7 @@ void Controller::Focus(const QString &id, const QString &resourceClass, const QS
 void Controller::acceptFocus(const QString &id, const QString &resourceClass) {
     m_focusId = id; m_focusClass = resourceClass;
     runtimeEvent("focus.changed", {{"window", id}, {"class", resourceClass}});
-    if (m_phase == WaitingForFocus && m_bridgeReady && !id.isEmpty() && m_shown) {
+    if (m_phase == WaitingForFocus && m_bridgeReady && m_shown) {
         m_focusDeadline.stop(); ensureBackend();
     }
 }
@@ -252,7 +287,7 @@ void Controller::BridgeEvent(const QString &event, const QString &details, const
     runtimeEvent("bridge." + event, {{"details", details}});
     if (event == "ready") {
         m_bridgeReady = true;
-        if (m_phase == WaitingForFocus && !m_focusId.isEmpty() && m_shown) {
+        if (m_phase == WaitingForFocus && m_shown) {
             m_focusDeadline.stop(); ensureBackend();
         }
     } else if (event == "error") fail("KWin integration failed: " + details);
@@ -294,6 +329,16 @@ void Controller::initializeFocusBridge() {
             });
         });
     });
+}
+// Opens the word list in the user's editor. openUrl() does not wait for it.
+void Controller::EditWords() {
+    const auto path = wordsPath();
+    if (!QFileInfo::exists(path)) { runtimeEvent("words.edit_failed", {{"reason", "no file"}}); return; }
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+        runtimeEvent("words.edit_failed", {{"reason", "no editor"}}); return;
+    }
+    runtimeEvent("words.edit");
+    m_paste = false;  // the editor takes the focus: never dictate into the word list
 }
 QString Controller::stage() const {
     switch (m_phase) {
@@ -355,9 +400,12 @@ void Controller::startSession() {
     m_phase = Idle;  // a quiet earlier failure must not swallow this session's
     m_transcript.clear();
     m_lastError.clear();
+    endStream();
+    m_failures = 0; m_furthest = m_reached = m_processed = 0; m_longest = 0;
     ++m_sessionNumber; m_engineFailed = m_final = false; m_elapsed = 0;
     m_engineSource.clear(); m_engineText.clear(); m_enginePending.clear(); m_finalText.clear();
     m_words = readWords();
+    m_paste = pasteEnabled();
     m_started = QDateTime::currentDateTimeUtc();
     m_sessionId = m_started.toString("yyyyMMdd'T'HHmmsszzz'Z'") + "-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
     runtimeEvent("session.start", {{"session", m_sessionId}});
@@ -368,8 +416,8 @@ void Controller::startSession() {
             fail(QString("Missing %1. Install wl-clipboard before dictating.").arg(command)); return;
         }
     }
-    if (!m_bridgeReady || m_focusId.isEmpty()) {
-        setPhase(WaitingForFocus, "Connecting to the focused app…");
+    if (!m_bridgeReady) {  // no app in use is fine: the text is then only copied
+        setPhase(WaitingForFocus, "Connecting to KWin…");
         m_focusDeadline.start(5000);
         return;
     }
@@ -380,28 +428,35 @@ void Controller::ensureBackend() {
     if (m_ready && m_backend.state() == QProcess::Running) { openSocket(); return; }
     setPhase(Loading, "Loading Nemotron…");
     m_loadTime.start();
-    if (m_backend.state() == QProcess::NotRunning) {
-        // Refuse an unrelated listener: it must never be killed at idle shutdown.
-        QTcpServer reservation;
-        if (!reservation.listen(QHostAddress::LocalHost, port)) {
-            fail("Port 18080 is in use. Stop your separately started nemo-speech server first."); return;
-        }
-        reservation.close();
-        m_backendLog.clear();
-        runtimeEvent("backend.start", {{"model", "nemotron-en"}, {"device", "cpu"}, {"port", port}});
-        m_backend.start("nemo-speech", {"serve", "--asr-model", "nemotron-en", "--device", "cpu",
-                                       "--host", host, "--port", QString::number(port),
-                                       "--asr.streaming.rnnt_right_context", "6"});  // 0.56 s look-ahead
-    }
+    if (!startBackend()) return;
     m_poll.start(); pollReady();
 }
+bool Controller::startBackend() {
+    if (m_backend.state() != QProcess::NotRunning) return true;
+    const int port = serverPort();
+    // Refuse an unrelated listener: it must never be killed at idle shutdown.
+    // Asked by connecting: what a killed server leaves behind blocks bind(), not nemo-speech.
+    QTcpSocket probe;
+    probe.connectToHost(host, port);
+    if (probe.waitForConnected(500)) {
+        fail(QString("Port %1 is in use. Stop your separately started nemo-speech server first.").arg(port));
+        return false;
+    }
+    probe.abort();
+    m_backendLog.clear();
+    runtimeEvent("backend.start", {{"model", "nemotron-en"}, {"device", "cpu"}, {"port", port}});
+    m_backend.start("nemo-speech", {"serve", "--asr-model", "nemotron-en", "--device", "cpu",
+                                   "--host", host, "--port", QString::number(port),
+                                   "--asr.streaming.rnnt_right_context", "6"});  // 0.56 s look-ahead
+    return true;
+}
 void Controller::pollReady() {
-    if (m_phase != Loading || m_probePending) return;
+    if ((m_phase != Loading && !m_reloading) || m_probePending) return;
     if (m_loadTime.elapsed() > 180000) { fail("Model loading exceeded three minutes. Close and retry."); return; }
-    m_status = QString("Loading Nemotron… %1 s").arg(m_loadTime.elapsed() / 1000); emit changed();
+    if (m_phase == Loading) { m_status = QString("Loading Nemotron… %1 s").arg(m_loadTime.elapsed() / 1000); emit changed(); }
     if (m_backend.state() != QProcess::Running) return;
     m_probePending = true;
-    QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1/ready").arg(port)));
+    QNetworkRequest request(QUrl(QString("http://127.0.0.1:%1/ready").arg(serverPort())));
     request.setTransferTimeout(1000);
     auto *reply = m_network.get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
@@ -409,54 +464,163 @@ void Controller::pollReady() {
         const bool ready = reply->error() == QNetworkReply::NoError
             && QJsonDocument::fromJson(reply->readAll()).object().value("ready").toBool();
         reply->deleteLater();
-        if (m_phase != Loading) return;
-        if (ready) { runtimeEvent("backend.ready", {{"elapsed_ms", m_loadTime.elapsed()}}); m_ready = true; m_poll.stop(); openSocket(); }
+        if ((m_phase != Loading && !m_reloading) || !ready) return;
+        runtimeEvent("backend.ready", {{"elapsed_ms", m_loadTime.elapsed()}});
+        m_ready = true; m_poll.stop();
+        if (m_reloading) { m_reloading = false; openStream(); }
+        else openSocket();
     });
 }
 void Controller::openSocket() {
     if (!m_shown) return;
-    const auto input = QMediaDevices::defaultAudioInput();
-    if (input.isNull()) { fail("No microphone found. Choose an input in KDE Sound settings."); return; }
-    m_format = input.preferredFormat();
-    QAudioFormat preferred;
-    preferred.setSampleRate(16000); preferred.setChannelCount(1); preferred.setSampleFormat(QAudioFormat::Int16);
-    if (input.isFormatSupported(preferred)) m_format = preferred;
-    if (m_format.sampleRate() < 8000 || m_format.sampleRate() > 96000 || m_format.bytesPerFrame() <= 0) {
-        fail("The microphone format is unsupported (requires 8–96 kHz PCM)."); return;
+    if (m_noMicrophone) {
+        m_format.setSampleRate(16000); m_format.setChannelCount(1); m_format.setSampleFormat(QAudioFormat::Int16);
+    } else {
+        const auto input = QMediaDevices::defaultAudioInput();
+        if (input.isNull()) { fail("No microphone found. Choose an input in KDE Sound settings."); return; }
+        m_format = input.preferredFormat();
+        QAudioFormat preferred;
+        preferred.setSampleRate(16000); preferred.setChannelCount(1); preferred.setSampleFormat(QAudioFormat::Int16);
+        if (input.isFormatSupported(preferred)) m_format = preferred;
+        if (m_format.sampleRate() < 8000 || m_format.sampleRate() > 96000 || m_format.bytesPerFrame() <= 0) {
+            fail("The microphone format is unsupported (requires 8–96 kHz PCM)."); return;
+        }
     }
     setPhase(Connecting, "Connecting microphone…");
-    m_deadline.start(10000);
-    m_socket.open(QUrl(QString("ws://127.0.0.1:%1/v1/audio/transcriptions/realtime").arg(port)));
+    openStream();
+}
+void Controller::openStream() {
+    m_sent = 0; m_streaming = m_commitSent = false; m_processed = 0;
+    m_repeat.clear();
+    m_replaying = !m_transcript.display().isEmpty();
+    m_markPosition = m_furthest; m_markLength = m_longest;
+    m_deadline.start(quietLimit);
+    m_socket.open(QUrl(QString("ws://127.0.0.1:%1/v1/audio/transcriptions/realtime").arg(serverPort())));
+}
+void Controller::reconnect() {
+    if (m_phase != Listening && m_phase != Finalizing) return;
+    if (m_ready && m_backend.state() == QProcess::Running) { openStream(); return; }
+    m_reloading = true; m_loadTime.start(); m_deadline.stop();  // nothing to hear from yet
+    if (!startBackend()) return;
+    m_poll.start(); pollReady();
+}
+// The connection ended in mid-dictation: connect again and repeat the audio.
+void Controller::connectionLost(const QString &reason) {
+    if ((m_phase != Listening && m_phase != Finalizing) || m_retry.isActive()) return;
+    const auto length = std::max(heard().size(), m_replaying ? m_repeat.display().size() : 0);
+    const bool further = m_processed > m_markPosition + 0.01 || length > m_markLength;
+    m_furthest = std::max(m_furthest, m_processed); m_longest = std::max(m_longest, length);
+    runtimeEvent("asr.lost", {{"reason", reason}, {"got_further", further}, {"processed", m_processed},
+                              {"kept_bytes", m_pcm.size()}, {"session", m_sessionId}});
+    adoptLonger();
+    m_streaming = m_reloading = false; m_poll.stop();
+    // Nothing heard and nothing to repeat: there is nothing to wait for.
+    if (m_phase == Finalizing && m_pcm.isEmpty() && heard().trimmed().isEmpty()) { finishSession(); return; }
+    m_failures = further ? 0 : m_failures + 1;
+    if (m_failures >= 3) { fail("The speech server keeps failing: " + reason); return; }
+    if (m_phase == Listening) m_deadline.stop();
+    m_retry.start();  // first: abort() reports the disconnect at once
+    m_socket.abort();
+}
+void Controller::sendText(QByteArray json) {
+    // Every frame on the wire is a multiple of 8 bytes: header 6 or 8 bytes.
+    while (json.size() < 126 ? json.size() % 8 != 2 : json.size() % 8 != 0) json += ' ';
+    m_socket.sendTextMessage(QString::fromUtf8(json));
+}
+void Controller::pump() {
+    if (!m_streaming || (m_phase != Listening && m_phase != Finalizing)) return;
+    const bool last = m_phase == Finalizing && !m_tail.isActive();
+    // A short queue, so that the backlog stays here where it can be seen.
+    while (m_socket.bytesToWrite() < 16 * (chunkBytes + 8) && m_sent < m_pcm.size()) {
+        auto chunk = m_pcm.mid(m_sent, chunkBytes);
+        if (chunk.size() < chunkBytes) {
+            if (!last) break;
+            chunk.append(chunkBytes - chunk.size(), '\0');
+        }
+        m_sent = std::min(m_sent + chunkBytes, m_pcm.size());
+        m_socket.sendBinaryMessage(chunk);
+    }
+    if (last && !m_commitSent && m_sent >= m_pcm.size()) {
+        m_commitSent = true;
+        sendText("{\"type\":\"input_audio_buffer.commit\"}");
+    }
+}
+void Controller::takeAudio(const QByteArray &pcm16) {
+    if (m_phase != Listening && !m_tail.isActive()) return;
+    m_pcm += pcm16;
+    pump();
+}
+// The shown text gives way to the repeated one only once that is as far.
+void Controller::catchUp(bool final) {
+    if (!m_replaying) return;
+    const auto repeated = m_repeat.display();
+    const bool asFar = m_processed >= m_reached && repeated.size() >= heard().size();
+    const bool wellPast = m_reached > 0 && m_processed >= m_reached + 5;  // it just heard it shorter
+    if (!(final ? !repeated.isEmpty() : asFar || wellPast)) return;
+    m_transcript = m_repeat; m_replaying = false; m_reached = m_processed;
+}
+void Controller::adoptLonger() {
+    if (!m_replaying || m_repeat.display().size() <= heard().size()) return;
+    m_transcript = m_repeat; m_replaying = false; m_reached = m_processed;
+    feedFormatter();
+}
+void Controller::endStream() {
+    m_retry.stop(); m_emptyCap.stop(); m_tail.stop();
+    m_streaming = m_reloading = m_replaying = false;
+    m_pcm.clear(); m_sent = 0; m_repeat.clear();
 }
 void Controller::handleMessage(const QString &message) {
     if (m_phase != Connecting && m_phase != Listening && m_phase != Finalizing) return;
+    if (m_retry.isActive()) return;  // that connection is already given up
     QJsonParseError parse;
     const auto document = QJsonDocument::fromJson(message.toUtf8(), &parse);
     if (parse.error != QJsonParseError::NoError || !document.isObject()) { fail("Invalid speech server message."); return; }
     const auto event = document.object();
     const auto type = event.value("type").toString();
     runtimeEvent("asr.event", {{"type", type}});
-    if (type == "error") { fail(event.value("error").toObject().value("message").toString("Speech server error.")); return; }
-    if (type == "session.created" && m_phase == Connecting) {
+    if (m_phase == Finalizing) m_deadline.start(quietLimit);  // it is still at work
+    if (type == "error") {
+        const auto text = event.value("error").toObject().value("message").toString("Speech server error.");
+        if (m_phase == Connecting) fail(text);
+        else connectionLost(text);
+        return;
+    }
+    if (type == "session.created" && !m_streaming) {
         QJsonObject session{{"sample_rate", m_format.sampleRate()}, {"language", "en-US"}, {"automatic_punctuation", true}};
-        m_socket.sendTextMessage(QString::fromUtf8(QJsonDocument(QJsonObject{{"type", "session.update"}, {"session", session}}).toJson(QJsonDocument::Compact)));
-    } else if (type == "session.updated" && m_phase == Connecting) {
-        m_deadline.stop(); startAudio();
-    } else if (type.endsWith(".delta")) {
-        if (event.value("transcript").isString()) m_transcript.snapshot(event.value("transcript").toString());
-        else if (event.value("delta").isString()) m_transcript.delta(event.value("delta").toString());
-        if (!m_snapshotTimer.isActive()) m_snapshotTimer.start();
+        sendText(QJsonDocument(QJsonObject{{"type", "session.update"}, {"session", session}}).toJson(QJsonDocument::Compact));
+    } else if (type == "session.updated" && !m_streaming) {
+        m_streaming = true;
+        if (m_phase != Finalizing) m_deadline.stop();
+        if (m_phase == Connecting) startAudio();
+        pump();
+    } else if (type.endsWith(".delta") || type.endsWith(".completed")) {
+        Transcript &into = m_replaying ? m_repeat : m_transcript;
+        if (type.endsWith(".completed")) {
+            if (!event.value("transcript").isString()) { fail("Missing completed transcript."); return; }
+            into.complete(event.value("transcript").toString());
+        } else if (event.value("transcript").isString()) into.snapshot(event.value("transcript").toString());
+        else if (event.value("delta").isString()) into.delta(event.value("delta").toString());
+        m_processed = std::max(m_processed, event.value("audio_processed").toDouble());
+        if (m_replaying) catchUp(false);
+        else m_reached = m_processed;
+        if (type.endsWith(".completed")) saveHistory();
+        else if (!m_snapshotTimer.isActive()) m_snapshotTimer.start();
         feedFormatter();
         emit changed();
-    } else if (type.endsWith(".completed")) {
-        if (!event.value("transcript").isString()) { fail("Missing completed transcript."); return; }
-        m_transcript.complete(event.value("transcript").toString()); feedFormatter(); saveHistory(); emit changed();
-    } else if (type == "input_audio_buffer.committed" && m_phase == Finalizing) finishSession();
+    } else if (type == "input_audio_buffer.committed" && m_phase == Finalizing) {
+        catchUp(true);
+        finishSession();
+    }
 }
 void Controller::startAudio() {
     if (!m_shown || m_phase != Connecting) return;
+    if (m_noMicrophone) {
+        m_listenTime.start(); m_elapsedTimer.start();
+        setPhase(Listening, "Listening…");
+        return;
+    }
     m_audio = std::make_unique<QAudioSource>(QMediaDevices::defaultAudioInput(), m_format);
-    m_audio->setBufferSize(m_format.bytesForDuration(100000));
+    m_audio->setBufferSize(m_format.bytesForDuration(250000));
     connect(m_audio.get(), &QAudioSource::stateChanged, this, [this] {
         if (m_audio && m_audio->error() != QAudio::NoError && m_phase == Listening)
             fail("Microphone capture failed. Check KDE Sound settings.");
@@ -471,7 +635,7 @@ void Controller::startAudio() {
     setPhase(Listening, "Listening…");
 }
 void Controller::readAudio() {
-    if (!m_audioDevice || m_phase != Listening) return;
+    if (!m_audioDevice || (m_phase != Listening && !m_tail.isActive())) return;
     m_audioRemainder += m_audioDevice->readAll();
     const int frameSize = m_format.bytesPerFrame(), sampleSize = m_format.bytesPerSample();
     const auto frames = m_audioRemainder.size() / frameSize;
@@ -489,16 +653,17 @@ void Controller::readAudio() {
         qToLittleEndian<qint16>(sample, pcm.data() + i * 2);
     }
     m_audioRemainder.remove(0, frames * frameSize);
-    if (m_socket.bytesToWrite() > m_format.sampleRate() * 2 * 3) { fail("Speech server cannot keep up with microphone audio."); return; }
-    m_socket.sendBinaryMessage(pcm);
+    takeAudio(pcm);
     m_audioBytes += pcm.size();
     if (m_audioLogTime.elapsed() >= 5000) {
-        runtimeEvent("audio.streaming", {{"bytes", m_audioBytes}, {"queued_bytes", m_socket.bytesToWrite()}});
+        runtimeEvent("audio.streaming", {{"bytes", m_audioBytes}, {"unsent_bytes", m_pcm.size() - m_sent}});
         m_audioLogTime.restart();
     }
+    if (m_phase != Listening) return;
     m_level = std::min(1.0, sum / double(frames) * 10.0); emit changed();
 }
 void Controller::stopAudio() {
+    m_tail.stop();
     if (m_audioDevice) disconnect(m_audioDevice, nullptr, this, nullptr);
     m_audioDevice = nullptr;
     if (m_audio) { m_audio->stop(); m_audio.reset(); }
@@ -510,10 +675,15 @@ void Controller::stopSession() {
     m_shown = false; m_restart = false; m_idle.start();
     runtimeEvent("session.stop", {{"session", m_sessionId}});
     if (m_phase == Listening) {
-        readAudio(); stopAudio(); setPhase(Finalizing, "Finishing…");
-        m_socket.sendTextMessage("{\"type\":\"input_audio_buffer.commit\"}");
-        m_deadline.start(4000);
+        m_elapsedTimer.stop(); m_level = 0;
+        setPhase(Finalizing, "Finishing…");
+        // What the microphone still holds belongs to the dictation.
+        if (m_audio) { m_tail.start(); readAudio(); }
+        if (!m_reloading) m_deadline.start(quietLimit);
+        if (heard().trimmed().isEmpty()) m_emptyCap.start();
+        pump();
     } else {
+        endStream();
         m_poll.stop(); m_deadline.stop(); m_doneTimer.stop();
         if (m_formatter) m_formatter->cancel();
         setPhase(Idle, "Ready"); m_socket.abort();
@@ -523,7 +693,9 @@ void Controller::stopSession() {
 }
 // The recogniser is done: let the engine finish, then copy and paste.
 void Controller::finishSession() {
-    m_deadline.stop(); stopAudio();
+    m_deadline.stop(); m_poll.stop(); stopAudio();
+    adoptLonger();
+    endStream();
     const auto text = heard();
     if (text.trimmed().isEmpty()) {
         if (m_formatter) m_formatter->cancel();
@@ -549,7 +721,7 @@ void Controller::publishText(const QString &text) {
 }
 // Only paste keys, once, for the app that has focus now. Never a deletion.
 void Controller::sendPasteKeys() {
-    if (m_focusId.isEmpty()) { endSession("Copied, press Ctrl+V"); return; }
+    if (!m_paste || m_focusId.isEmpty()) { endSession("Copied, press Ctrl+V"); return; }
     const auto keys = pasteKeysForApp(m_focusClass);
     runtimeEvent("insertion.start", {{"key_events", keys.size()}, {"class", m_focusClass}, {"characters", m_finalText.size()}});
     m_keyDeadline.start();  // first: a failure to start may be reported at once
@@ -568,6 +740,7 @@ void Controller::fail(const QString &message, bool keepWords) {
     // Stopped with nothing heard: there is nothing to report.
     if (m_phase == Finalizing && heard().trimmed().isEmpty()) { finishSession(); return; }
     QString words;
+    if (m_phase == Listening || m_phase == Finalizing) adoptLonger();
     if (keepWords && (m_phase == Listening || finishing())) words = m_final ? m_finalText : heard();
     // An error with nothing on screen (an idle backend exit, say) stays quiet.
     m_shown = m_shown || finishing();
@@ -576,7 +749,7 @@ void Controller::fail(const QString &message, bool keepWords) {
     if (m_formatter) m_formatter->cancel();
     if (m_keys.state() == QProcess::NotRunning) m_injecting = false;
     m_restart = false;
-    m_lastError = message; m_poll.stop(); m_deadline.stop(); stopAudio();
+    m_lastError = message; m_poll.stop(); m_deadline.stop(); stopAudio(); endStream();
     // One short line, with room for "Text copied." after it. The log has it all.
     auto reason = message.simplified();
     if (reason.size() > 90) reason = reason.left(89) + QChar(0x2026);
@@ -631,7 +804,7 @@ void Controller::beginExit() {
     runtimeEvent("application.shutdown", {{"session", m_sessionId}});
     m_shown = false; m_idle.stop(); m_poll.stop(); m_deadline.stop(); m_engineDeadline.stop();
     m_doneTimer.stop(); m_keyDeadline.stop();
-    stopAudio(); saveHistory(); setPhase(Exiting, "Closing…"); m_socket.abort();
+    stopAudio(); endStream(); saveHistory(); setPhase(Exiting, "Closing…"); m_socket.abort();
     if (m_keys.state() != QProcess::NotRunning) m_keys.kill();
     if (m_backend.state() != QProcess::NotRunning) { m_backend.terminate(); m_killTimer.start(); }
     else QCoreApplication::quit();

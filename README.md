@@ -48,11 +48,19 @@
 
 Put names and terms in `~/.config/sayline/words.txt`, one per line, spelled the
 way they should be written. A line whose first visible character is `#` is a comment (`C#` is a word). Sayline reads
-the file at the start of every dictation. It uses the first **200** entries, of up
+the file at the start of every dictation. The pencil button in the notch opens it in
+your text editor; that dictation is then only copied, not pasted. A new list
+contains `Sayline`. Sayline uses the first **200** entries, of up
 to 64 bytes each; anything past that is ignored and noted in `sayline.log`.
 
 A listed word replaces a heard one only when the two sound alike **and** the
 language model finds that it fits the sentence better.
+
+## Paste or copy
+
+With [`ydotool`](https://github.com/ReimuNotMoe/ydotool) set up, Sayline pastes the text for you. Without it the text is copied and
+the notch says `Copied, press Ctrl+V`. To always copy only, run
+`sayline --paste never`; `sayline --paste auto` turns pasting on again.
 
 ## Quick start
 
@@ -116,8 +124,8 @@ start or stop dictation. It starts and manages its own speech process on port
 The installer requires an active Plasma session, D-Bus, systemd user services,
 `qdbus`, and `kwriteconfig6`. It does not require `sudo`.
 
-Before installing, configure and start `ydotoold` for your distribution and
-ensure it can access `/dev/uinput`. Do not run Sayline as root.
+For automatic pasting (optional), configure and start `ydotoold` for your
+distribution and ensure it can access `/dev/uinput`. Do not run Sayline as root.
 
 ## Testing on another KDE distribution
 
@@ -133,7 +141,7 @@ cmake --build build -j2
 
 The preview plays every case of the notch in turn; it does not test the microphone,
 speech model, shortcut, or text insertion. To exercise those, install the
-NeMo-Speech.cpp runtime and model, configure `ydotoold`, then run
+NeMo-Speech.cpp runtime and model, configure `ydotoold` (optional), then run
 `./scripts/install-kde.sh` in the Plasma session. Try dictating into a text
 editor and verify that **Ctrl+Space** opens and closes the notch, live text
 appears in it, and the text is pasted once when you stop. Please report the distro and

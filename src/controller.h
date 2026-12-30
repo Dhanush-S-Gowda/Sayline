@@ -43,6 +43,8 @@ public:
     int elapsed() const { return m_elapsed; }
     void initializeFocusBridge();
     void shutdown();
+    // For the window only. Not a slot: slots are exported on D-Bus.
+    Q_INVOKABLE void EditWords();
 public slots:
     void Toggle();
     void ToggleOnWindow(const QString &windowId);
@@ -64,6 +66,16 @@ private:
     void ensureBackend();
     void pollReady();
     void openSocket();
+    void openStream();    // one connection; a later one repeats the audio from the start
+    bool startBackend();
+    void reconnect();
+    void connectionLost(const QString &reason);
+    void pump();          // sends the kept audio as fast as the socket takes it
+    void sendText(QByteArray json);
+    void takeAudio(const QByteArray &pcm16);
+    void catchUp(bool final);
+    void adoptLonger();
+    void endStream();     // no more connections, and the audio is dropped
     void handleMessage(const QString &message);
     void startAudio();
     void readAudio();
@@ -88,6 +100,7 @@ private:
     Phase m_phase = Idle;
     bool m_shown = false, m_ready = false, m_probePending = false;
     bool m_restart = false, m_injecting = false;
+    bool m_paste = true;  // the user's setting, read at every session start
     QString m_status = "Ready", m_focusId, m_focusClass;
     QString m_lastError, m_backendLog;
     Transcript m_transcript;
@@ -120,6 +133,20 @@ private:
     QIODevice *m_audioDevice = nullptr;
     QAudioFormat m_format;
     QByteArray m_audioRemainder;
+    bool m_noMicrophone = false;  // tests: never open one
+    // All of the session's audio, so that a lost connection loses nothing.
+    QByteArray m_pcm;
+    qsizetype m_sent = 0;         // how much of it this connection has
+    bool m_streaming = false, m_commitSent = false, m_reloading = false;
+    // What a repeating connection has said; shown once it has got as far.
+    Transcript m_repeat;
+    bool m_replaying = false;
+    double m_processed = 0;       // seconds of audio, this connection
+    double m_reached = 0;         // where the shown text stands
+    double m_furthest = 0, m_markPosition = 0;
+    qsizetype m_longest = 0, m_markLength = 0;
+    int m_failures = 0;           // connections in a row that got no further
+    QTimer m_retry, m_tail, m_emptyCap;
     QTemporaryFile m_focusScript;
     int m_scriptId = -1;
 };

@@ -2,11 +2,14 @@
 // No microphone, speech server or language model: recogniser events go into
 // handleMessage(), and the formatting engine is a fake behind the factory seam.
 #include <QtTest>
+#include <QDesktopServices>
+#include <QGuiApplication>
 #include <QScopeGuard>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMetaClassInfo>
 #include <QSemaphore>
+#include <QTimeZone>
 #include <QSettings>
 #include <atomic>
 #include <mutex>
@@ -80,6 +83,15 @@ static FormatterFactory factoryFor(const std::shared_ptr<Plan> &plan) {
     };
 }
 
+// Stands in for the desktop's text editor: nothing real is ever opened.
+class Editor : public QObject {
+    Q_OBJECT
+public:
+    QList<QUrl> opened;
+public slots:
+    void open(const QUrl &url) { opened << url; }
+};
+
 class ControllerTest : public QObject {
     Q_OBJECT
     Sandbox &box = Sandbox::instance();
@@ -89,8 +101,12 @@ class ControllerTest : public QObject {
 
     const QByteArray kCopied = "Copied, press Ctrl+V";
 
+    template <class T = Controller> static void noMicrophone(T &controller) {
+        if constexpr (requires { controller.m_noMicrophone = true; }) controller.m_noMicrophone = true;
+    }
     void make(FormatterFactory factory) {
         c = std::make_unique<Controller>(nullptr, std::move(factory));
+        noMicrophone(*c);
         disconnect(c.get(), &Controller::shortcutSoundRequested, c.get(), nullptr);
         connect(c.get(), &Controller::changed, this, [this] {
             if (stages.isEmpty() || stages.last() != c->stage()) stages << c->stage();
@@ -298,7 +314,7 @@ private slots:
     }
     void serverThatNeverCommitsStillPublishes() {
         listen(); say("alpha beta"); c->Toggle();
-        QTRY_COMPARE_WITH_TIMEOUT(c->stage(), QString("done"), 7000);
+        QTRY_COMPARE_WITH_TIMEOUT(c->stage(), QString("done"), 15000);
         QCOMPARE(clipboard(), QByteArray("Final: alpha beta."));
         QCOMPARE(box.lines("keys.log"), 1);
     }
@@ -329,7 +345,7 @@ private slots:
     }
 
     // --- nothing said ---
-    // Ends in `hidden`, whatever the server answers; `finishing` for at most 4 s.
+    // Ends in `hidden`, whatever the server answers; `finishing` for at most 10 s.
     void stoppingBeforeAnythingWasSaid_data() {
         QTest::addColumn<QString>("heard");
         QTest::addColumn<QString>("answer");
@@ -352,8 +368,8 @@ private slots:
         else if (answer == "commits, then an empty transcript") { committed(); completed(""); }
         else if (answer == "reports an error")
             server({{"type", "error"}, {"error", QJsonObject{{"message", "buffer too small"}}}});
-        QTRY_COMPARE_WITH_TIMEOUT(c->stage(), QString("hidden"), 6000);
-        QVERIFY2(t.elapsed() <= 5000, qPrintable(QString("hidden only after %1 ms (at most 4 s)").arg(t.elapsed())));
+        QTRY_COMPARE_WITH_TIMEOUT(c->stage(), QString("hidden"), 13000);
+        QVERIFY2(t.elapsed() <= 11500, qPrintable(QString("hidden only after %1 ms (at most 10 s)").arg(t.elapsed())));
         QTest::qWait(400);
         QCOMPARE(c->stage(), QString("hidden"));
         QCOMPARE(box.lines("copy.log"), 0);
@@ -403,6 +419,149 @@ private slots:
         stop();
         QVERIFY(published("Final: keep these words.", kCopied, nullptr));
     }
+    // --- pasting is optional (settings.ini, [output] paste) ---
+    void setting(const QByteArray &body) {
+        QDir().mkpath(box.path("config/sayline"));
+        box.write("config/sayline/settings.ini", body);
+    }
+    bool pasteToolStarted() const {
+        for (const auto &line : box.read("argv.log").split('\n'))
+            if (line.startsWith("ydotool")) return true;
+        return false;
+    }
+    void pasteNeverOnlyCopies_data() {
+        QTest::addColumn<QString>("tool");
+        for (const auto *tool : {"works", "fails", "missing"}) QTest::newRow(tool) << tool;
+    }
+    void pasteNeverOnlyCopies() {
+        QFETCH(QString, tool);
+        if (tool == "fails") box.write("keys.fail", "");
+        if (tool == "missing") QVERIFY(QFile::remove(box.tools() + "/ydotool"));
+        setting("[output]\npaste=never\n");
+        listen(); say("keep these words"); stop();
+        QVERIFY(published("Final: keep these words.", kCopied, nullptr));
+        QVERIFY2(!pasteToolStarted(), "ydotool was started although paste=never");
+        QVERIFY(!stages.contains("error"));
+    }
+    void anyOtherSettingPastes_data() {
+        QTest::addColumn<QByteArray>("body");
+        QTest::newRow("auto") << QByteArray("[output]\npaste=auto\n");
+        QTest::newRow("empty file") << QByteArray("");
+        QTest::newRow("no such key") << QByteArray("[output]\nother=never\n");
+        QTest::newRow("key in another section") << QByteArray("[input]\npaste=never\n");
+        QTest::newRow("unknown value") << QByteArray("[output]\npaste=sometimes\n");
+        QTest::newRow("empty value") << QByteArray("[output]\npaste=\n");
+        QTest::newRow("not an ini file") << QByteArray("\x01\x02 [[[ never");
+    }
+    void anyOtherSettingPastes() {
+        QFETCH(QByteArray, body);
+        setting(body);
+        listen(); say("some words"); stop();
+        QVERIFY(published("Final: some words.", "Pasted"));
+    }
+    void thePasteSettingIsReadAtEverySessionStart() {
+        const auto session = [this](const QByteArray &body, bool paste) {
+            box.reset();
+            setting(body);
+            listen(); say("some words"); stop();
+            return paste ? published("Final: some words.", "Pasted")
+                         : published("Final: some words.", kCopied, nullptr) && !pasteToolStarted();
+        };
+        QVERIFY(session("[output]\npaste=auto\n", true));
+        QVERIFY(session("[output]\npaste=never\n", false));
+        QVERIFY(session("[output]\npaste=auto\n", true));
+        QVERIFY(session("[output]\npaste=never\n", false));
+    }
+    // --- editing the words ---
+public:
+    Editor editor;
+private:
+    // By name, so that a missing method fails here and not the build.
+    bool editWords() { return QMetaObject::invokeMethod(c.get(), "EditWords", Qt::DirectConnection); }
+    QString openedFile() const { return editor.opened.isEmpty() ? QString() : editor.opened.last().toLocalFile(); }
+private slots:
+    void editWordsIsForTheWindowNotForDBus() {
+        const QMetaObject &m = Controller::staticMetaObject;
+        const int i = m.indexOfMethod("EditWords()");
+        QVERIFY2(i >= 0, "no EditWords()");
+        QCOMPARE(m.method(i).methodType(), QMetaMethod::Method);  // Q_INVOKABLE, not an exported slot
+    }
+    void editWordsOpensTheWordsFile_data() {
+        QTest::addColumn<bool>("environment");
+        QTest::newRow("default location") << false;
+        QTest::newRow("$SAYLINE_WORDS") << true;
+    }
+    void editWordsOpensTheWordsFile() {
+        QFETCH(bool, environment);
+        const auto path = box.path(environment ? "mine.txt" : "config/sayline/words.txt");
+        QDir().mkpath(box.path("config/sayline"));
+        const QByteArray body = "# mine\nZorvane";
+        box.write(environment ? "mine.txt" : "config/sayline/words.txt", body);
+        if (environment) qputenv("SAYLINE_WORDS", path.toUtf8());
+        listen(); say("one");
+        editor.opened.clear();
+        QVERIFY(editWords());
+        QTRY_COMPARE(editor.opened.size(), 1);
+        QVERIFY(editor.opened.first().isLocalFile());
+        QCOMPARE(openedFile(), path);
+        QTest::qWait(200);
+        QCOMPARE(editor.opened.size(), 1);
+        QCOMPARE(box.read(environment ? "mine.txt" : "config/sayline/words.txt"), body);
+        if (environment) QVERIFY(!QFile::exists(box.path("config/sayline/words.txt")));
+    }
+    void editWordsCreatesAMissingFileWithSayline() {
+        listen(); say("one");
+        QFile::remove(box.path("config/sayline/words.txt"));
+        editor.opened.clear();
+        QVERIFY(editWords());
+        QTRY_COMPARE(editor.opened.size(), 1);
+        QCOMPARE(openedFile(), box.path("config/sayline/words.txt"));
+        QCOMPARE(entries(box.read("config/sayline/words.txt")), QList<QByteArray>{"Sayline"});
+    }
+    void afterEditingThisSessionIsOnlyCopiedAndTheNextPastes() {
+        QDir().mkpath(box.path("config/sayline"));
+        box.write("config/sayline/words.txt", "Zorvane\n");
+        listen("editor", "firefox"); say("first part");
+        QVERIFY(editWords());
+        QCOMPARE(c->stage(), QString("listening"));  // the dictation goes on
+        // The editor takes the focus; the user may even be back before stopping.
+        c->acceptFocus("the-editor", "org.kde.kwrite");
+        say("second part");
+        QCOMPARE(c->heard(), QString("first part second part"));
+        c->acceptFocus("editor", "firefox");
+        box.write("config/sayline/words.txt", "Zorvane\nQuillmere\n");
+        stop();
+        QVERIFY(published("Final: first part second part.", kCopied, nullptr));
+        QVERIFY(!stages.contains("error"));
+        box.reset();
+        listen(); say("next"); stop();
+        QVERIFY(published("Final: next.", "Pasted"));
+        std::lock_guard<std::mutex> l(plan->mutex);
+        QCOMPARE(plan->listed, (Words{"Zorvane", "Quillmere"}));
+    }
+    void anEditorThatCannotOpenChangesNothing() {
+        QDir().mkpath(box.path("config/sayline"));
+        box.write("config/sayline/words.txt", "Zorvane\n");
+        const auto log = box.path("state/sayline/sayline.log");
+        initializeRuntimeLog();
+        const auto restore = qScopeGuard([&] {
+            qInstallMessageHandler(nullptr);
+            QDesktopServices::setUrlHandler("file", &editor, "open");
+        });
+        listen(); say("some words");
+        // Without the handler there is nothing to open files with in the sandbox.
+        QDesktopServices::unsetUrlHandler("file");
+        QVERIFY(QStandardPaths::findExecutable("xdg-open").isEmpty());
+        const auto before = QFileInfo(log).size();
+        QVERIFY(editWords());
+        QTest::qWait(300);
+        QCOMPARE(c->stage(), QString("listening"));
+        QVERIFY2(QFileInfo(log).size() > before, "the failure was not logged");
+        stop();
+        QVERIFY(published("Final: some words.", "Pasted"));
+        QVERIFY(!stages.contains("error"));
+        QCOMPARE(box.read("config/sayline/words.txt"), QByteArray("Zorvane\n"));
+    }
     void unverifiedClipboardIsAnErrorAndSendsNoKeys_data() {
         QTest::addColumn<QString>("fault");
         QTest::newRow("copy fails") << "copy.fail";
@@ -421,9 +580,9 @@ private slots:
         c->Toggle();
         QCOMPARE(c->stage(), QString("hidden"));
     }
-    void speechServerErrorStaysUntilToggle() {
+    void aFailureStaysUntilToggle() {
         listen(); delta("unfinished words");
-        server({{"type", "error"}, {"error", QJsonObject{{"message", "backend broke"}}}});
+        c->fail("backend broke");
         QCOMPARE(c->stage(), QString("error"));
         QVERIFY(c->status().contains("backend broke"));
         QTest::qWait(1800);
@@ -438,9 +597,8 @@ private slots:
         QTest::addColumn<QString>("when");
         QTest::addColumn<QString>("source");
         for (const auto *when : {"listening", "stopping, not yet committed", "finishing"})
-            for (const auto *source : {"speech server", "other"})
-                if (qstrcmp(when, "finishing") || qstrcmp(source, "speech server"))
-                    QTest::addRow("%s, %s failure", when, source) << when << source;
+            for (const auto *source : {"microphone"})
+                QTest::addRow("%s, %s failure", when, source) << when << source;
     }
     void aFailureCopiesTheHeardWordsAndSendsNoKeys() {
         QFETCH(QString, when);
@@ -459,9 +617,7 @@ private slots:
             QTRY_COMPARE(plan->blocked.load(), 1);
             QCOMPARE(c->stage(), QString("finishing"));
         }
-        if (source == "speech server")
-            server({{"type", "error"}, {"error", QJsonObject{{"message", "backend broke"}}}});
-        else c->fail("microphone unplugged");
+        c->fail(source + " unplugged");
         QCOMPARE(c->stage(), QString("error"));
         QTRY_VERIFY2_WITH_TIMEOUT(c->status().endsWith("Text copied."), qPrintable(c->status()), 5000);
         QCOMPARE(clipboard(), heard.toUtf8());
@@ -550,7 +706,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(c->stage(), QString("done"), 5000);
         QVERIFY(check());
         listen(); delta("more words");
-        server({{"type", "error"}, {"error", QJsonObject{{"message", "first line\nsecond line\r\n" + QString(2000, 'x')}}}});
+        c->fail("The microphone stopped.");
         QCOMPARE(c->stage(), QString("error"));
         QVERIFY(check());
         QTRY_VERIFY_WITH_TIMEOUT(c->status().endsWith("Text copied."), 5000);
@@ -841,6 +997,78 @@ private slots:
         QCOMPARE(plan->listed, Words{"Quillmere"});
     }
 
+    // --- the default word file is created once, and never touched again ---
+    // The entries of a word file: what is neither blank nor a comment.
+    static QList<QByteArray> entries(const QByteArray &file) {
+        QList<QByteArray> out;
+        for (auto line : file.split('\n')) {
+            line = line.trimmed();
+            if (!line.isEmpty() && !line.startsWith('#')) out << line;
+        }
+        return out;
+    }
+    // One whole dictation; returns the list of the engine in use. An engine may be
+    // kept while the list is unchanged.
+    Words listedInASession() {
+        listen(); say("one");
+        if (!QTest::qWaitFor([&] { return plan->created > 0; }, 5000)) return {"<no engine>"};
+        stop();
+        if (!QTest::qWaitFor([this] { return c->stage() == "done"; }, 5000)) return {"<not done>"};
+        std::lock_guard<std::mutex> l(plan->mutex);
+        return plan->listed;
+    }
+    void aMissingDefaultWordFileIsCreatedWithSayline() {
+        const auto path = box.path("config/sayline/words.txt");
+        QVERIFY(!QDir(box.path("config/sayline")).exists());
+        QCOMPARE(listedInASession(), Words{"Sayline"});  // already in the first session
+        const auto created = box.read("config/sayline/words.txt");
+        QVERIFY2(QFile::exists(path), "no default words.txt was created");
+        QCOMPARE(entries(created), QList<QByteArray>{"Sayline"});
+        QVERIFY2(created.trimmed().startsWith('#'), created.constData());
+        QVERIFY2(created.size() < 2048, "not a short explanation");
+        QCOMPARE(listedInASession(), Words{"Sayline"});
+        QCOMPARE(box.read("config/sayline/words.txt"), created);
+    }
+    void anExistingWordFileIsNeverChanged_data() {
+        QTest::addColumn<QByteArray>("body");
+        QTest::addColumn<QStringList>("words");
+        QTest::newRow("empty") << QByteArray("") << QStringList{};
+        QTest::newRow("comments only") << QByteArray("# mine\n#Sayline\n") << QStringList{};
+        QTest::newRow("blank lines") << QByteArray("\n\n  \n") << QStringList{};
+        QTest::newRow("own words, no final newline") << QByteArray("Zorvane\r\nQuillmere") << QStringList{"Zorvane", "Quillmere"};
+    }
+    void anExistingWordFileIsNeverChanged() {
+        QFETCH(QByteArray, body);
+        QFETCH(QStringList, words);
+        QDir().mkpath(box.path("config/sayline"));
+        box.write("config/sayline/words.txt", body);
+        const auto path = box.path("config/sayline/words.txt");
+        const QDateTime old(QDate(2001, 1, 1), QTime(12, 0), QTimeZone::UTC);
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::ReadWrite));
+            QVERIFY(f.setFileTime(old, QFileDevice::FileModificationTime));
+        }
+        Words expected;
+        for (const auto &w : words) expected.push_back(w.toStdString());
+        for (int session = 0; session < 2; ++session) {
+            QCOMPARE(listedInASession(), expected);
+            QCOMPARE(box.read("config/sayline/words.txt"), body);
+            QCOMPARE(QFileInfo(path).lastModified().toUTC(), old);
+        }
+        QCOMPARE(QDir(box.path("config/sayline")).entryList(QDir::Files | QDir::Hidden), QStringList{"words.txt"});
+    }
+    void nothingIsCreatedWhenTheEnvironmentNamesTheWordFile_data() { theEnvironmentVariableReplacesTheDefaultWordFile_data(); }
+    void nothingIsCreatedWhenTheEnvironmentNamesTheWordFile() {
+        QFETCH(bool, exists);
+        QFile::remove(box.path("mine.txt"));
+        if (exists) box.write("mine.txt", "Zorvane\n");
+        qputenv("SAYLINE_WORDS", box.path("mine.txt").toUtf8());
+        QCOMPARE(listedInASession(), exists ? Words{"Zorvane"} : Words{});
+        QVERIFY2(!QFile::exists(box.path("config/sayline/words.txt")), "a default file was created");
+        QCOMPARE(QFile::exists(box.path("mine.txt")), exists);
+        if (exists) QCOMPARE(box.read("mine.txt"), QByteArray("Zorvane\n"));
+    }
     void theEnvironmentVariableReplacesTheDefaultWordFile_data() {
         QTest::addColumn<bool>("exists");
         QTest::newRow("file exists") << true;
@@ -1010,6 +1238,73 @@ private slots:
         QCOMPARE(c->m_backend.state(), QProcess::Running);
         QCOMPARE(c->m_backend.processId(), pid);
     }
+    // --- "Focus": a session needs the bridge, not a focused app ---
+    // A sleeping "backend" and a pending probe: nothing is started or asked.
+    bool harmlessBackend() {
+        c->m_probePending = true;
+        c->m_backend.start("/usr/bin/sleep", {"60"});
+        return c->m_backend.waitForStarted();
+    }
+    void aConnectedBridgeWithoutAnAppStartsAndEndsCopied_data() {
+        QTest::addColumn<bool>("connectedBefore");
+        QTest::newRow("bridge already connected") << true;
+        // Cold start, as far as the harness can stand in for the helper's reports.
+        QTest::newRow("bridge connects while waiting") << false;
+    }
+    void aConnectedBridgeWithoutAnAppStartsAndEndsCopied() {
+        QFETCH(bool, connectedBefore);
+        QVERIFY(harmlessBackend());
+        c->m_bridgeReady = connectedBefore;
+        c->Toggle();
+        QCOMPARE(c->stage(), QString("preparing"));
+        if (!connectedBefore) {
+            QCOMPARE(c->m_phase, Controller::WaitingForFocus);
+            c->acceptFocus("", "");  // "no app is in use", sent before `ready`
+            c->m_bridgeReady = true;
+            c->acceptFocus("", "");
+        }
+        QTRY_VERIFY2_WITH_TIMEOUT(c->m_phase != Controller::WaitingForFocus, "still waiting for an app", 7000);
+        QVERIFY2(c->stage() == "preparing" || c->stage() == "listening", qPrintable(c->stage() + ": " + c->status()));
+        c->m_listenTime.start(); c->m_elapsedTimer.start();
+        c->setPhase(Controller::Listening, "Listening\u2026");
+        say("keep these words");
+        QTest::qWait(5500);  // the 5 s limit is for the bridge only
+        QCOMPARE(c->stage(), QString("listening"));
+        stop();
+        QVERIFY(published("Final: keep these words.", kCopied, nullptr));
+        QVERIFY(!stages.contains("error"));
+    }
+    void aSessionStartedWithoutAnAppPastesIntoTheOneInUseAtTheEnd() {
+        QVERIFY(harmlessBackend());
+        c->m_bridgeReady = true;
+        c->Toggle();
+        QVERIFY(c->m_phase != Controller::WaitingForFocus);
+        c->setPhase(Controller::Listening, "Listening\u2026");
+        say("some words");
+        c->acceptFocus("editor", "firefox");
+        stop();
+        QVERIFY(published("Final: some words.", "Pasted"));
+    }
+    void aBridgeThatDoesNotConnectIsAnErrorAfterFiveSeconds_data() {
+        QTest::addColumn<bool>("focusReported");
+        QTest::newRow("silent") << false;
+        QTest::newRow("a focus report but no ready") << true;
+    }
+    void aBridgeThatDoesNotConnectIsAnErrorAfterFiveSeconds() {
+        QFETCH(bool, focusReported);
+        QVERIFY(harmlessBackend());
+        QElapsedTimer t; t.start();
+        c->Toggle();
+        QCOMPARE(c->stage(), QString("preparing"));
+        if (focusReported) c->acceptFocus("editor", "firefox");
+        QTest::qWait(4000);
+        QCOMPARE(c->stage(), QString("preparing"));
+        QTRY_COMPARE_WITH_TIMEOUT(c->stage(), QString("error"), 4000);
+        QVERIFY2(t.elapsed() >= 4500 && t.elapsed() <= 7500, qPrintable(QString::number(t.elapsed())));
+        QVERIFY(!c->status().isEmpty());
+        QCOMPARE(box.lines("copy.log"), 0);
+        QCOMPARE(box.lines("keys.log"), 0);
+    }
     void missingFocusWaitsBeforeStartingModel() {
         c->Toggle();
         QCOMPARE(c->m_phase, Controller::WaitingForFocus);
@@ -1030,6 +1325,7 @@ private slots:
     void focusReportsOutsideDBusAreRejected() {
         c->acceptFocus("real-window", "firefox");
         c->Focus("forged", "evil", "guessed-token");
+        c->Focus("", "", "guessed-token");  // nor may a stranger clear it
         c->BridgeEvent("ready", "", "guessed-token");
         QCOMPARE(c->m_focusId, QString("real-window"));
         QVERIFY(!c->m_bridgeReady);
@@ -1048,10 +1344,11 @@ private slots:
 int main(int argc, char **argv) {
     g_realModel = qgetenv("SAYLINE_LM");
     Sandbox::instance();  // before anything reads the environment
-    QCoreApplication app(argc, argv);
+    QGuiApplication app(argc, argv);
     app.setOrganizationName("SaylineTest");
     app.setApplicationName("sayline");
     ControllerTest test;
+    QDesktopServices::setUrlHandler("file", &test.editor, "open");
     return QTest::qExec(&test, argc, argv);
 }
 #include "controller_test.moc"

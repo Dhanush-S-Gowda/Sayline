@@ -51,6 +51,16 @@ int main(int argc, char **argv) {
         if (QByteArray(argv[1]) == "--prune-history") pruneSessionHistory();
         return 0;
     }
+    // A setting is written and nothing else is started.
+    for (int i = 1; i < argc; ++i) {
+        const QByteArray argument(argv[i]);
+        if (argument != "--paste" && !argument.startsWith("--paste=")) continue;
+        const QString value = argument == "--paste" ? QString::fromLocal8Bit(i + 1 < argc ? argv[i + 1] : "")
+                                                    : QString::fromLocal8Bit(argument.mid(8));
+        QString error;
+        if (!setPasteSetting(value, &error)) { fprintf(stderr, "%s\n", qPrintable(error)); return 1; }
+        return 0;
+    }
     // Route process termination into the Qt event loop so owned children are reaped.
     sigset_t mask;
     sigemptyset(&mask); sigaddset(&mask, SIGTERM); sigaddset(&mask, SIGINT);
@@ -68,6 +78,7 @@ int main(int argc, char **argv) {
     parser.addHelpOption();
     parser.addOption({"migrate-state", "Move previous-version logs and sessions to Sayline's state directory."});
     parser.addOption({"prune-history", "Remove session files older than 24 hours and exit."});
+    parser.addOption({"paste", "auto: paste the text (needs ydotool). never: only copy it. Saves and exits.", "mode"});
     parser.addOption({"toggle", "Toggle the overlay and microphone (also starts the app)."});
     parser.addOption({"quit", "Stop the running app and its owned speech process."});
     parser.addOption({"background", "Start hidden for D-Bus shortcut activation."});

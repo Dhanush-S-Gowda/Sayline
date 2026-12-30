@@ -5,7 +5,7 @@ set -euo pipefail
 for log in "$@"; do
     [[ -f "$log" ]] || continue
     # The lines that name a problem, else the end of the log.
-    text="$(grep -aE 'error|Error|FAIL|Failed|\*\*\*|expected:|got:|Timeout|exception|ERROR:|SUMMARY:' "$log" | head -60 || true)"
+    text="$(grep -aE 'error|Error|FAIL|Failed|\*\*\*|expected:|got:|Timeout|exception|ERROR:|SUMMARY:|not met:|^quality|checks passed' "$log" | head -60 || true)"
     [[ -n "$text" ]] || text="$(tail -40 "$log")"
     text="${text:0:12000}"
     text="${text//'%'/%25}"

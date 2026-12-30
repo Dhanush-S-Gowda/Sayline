@@ -37,14 +37,58 @@ All properties notify with `changed()`.
 | `level` | double | microphone level, 0 to 1 |
 | `elapsed` | int | whole seconds since listening started; stops at `finishing` |
 
-Method: `Toggle()`. The D-Bus interface stays as it was.
+Methods: `Toggle()`, and `EditWords()`, for the window only. The D-Bus interface stays as
+it was.
 
 Stages: `hidden` → `preparing` → `listening` → `finishing` → `done` → `hidden`.
 `done` lasts 1400 ms. `error` stays until the next toggle, which goes to `hidden`.
 If no words were recognised, stopping ends in `hidden`: no copy, no paste, no
 `done` and no `error`, whatever the server answers. It may pass through
-`finishing` for at most 4 s, so that a short word still on its way is not lost.
+`finishing` for at most 10 s, so that a short word still on its way is not lost.
 A toggle during `finishing` is remembered and starts a new session after the paste.
+
+## Focus
+- A session needs the KWin bridge to be connected, not a focused app. If the bridge
+  is connected and no app is in use (nothing focused, or the desktop or a panel),
+  dictation starts all the same and ends with `Copied, press Ctrl+V`. If the bridge
+  does not connect within 5 s: stage `error`.
+- The notch never keeps the focus. If the compositor activates it all the same,
+  also before the bridge was connected, the window used before it is activated again
+  and is the one reported; if there is none, no app is in use.
+
+## Settings
+- `<GenericConfigLocation>/sayline/settings.ini`, section `[output]`, key `paste`: `auto` or
+  `never`, read at every session start. Missing file or unknown value: `auto`.
+- `sayline --paste never` and `sayline --paste auto` write it and exit, without starting the
+  app, the microphone or a model. Any other value is refused with an error and exit code 1.
+
+## Editing the words
+- The notch has a small button (objectName `wordsButton`, accessible name `Edit your words`),
+  left of the stop button and quieter than it, visible and clickable while `listening`.
+- A click calls `EditWords()` once: the words file (created first if missing, with `Sayline`
+  in it) opens in the user's default text editor. The dictation goes on.
+- The editor takes the focus, so this session is then only copied, never pasted, and ends
+  with `Copied, press Ctrl+V`: a dictation must not end up in the words file. The next
+  session pastes as usual and uses the edited words.
+- If no editor can be opened, the dictation is not disturbed; this is logged.
+
+## Audio
+- Nothing said while `listening` is lost because the recogniser is slow or hangs up. The
+  app keeps the session's audio in memory until the session ends, never on disk.
+- Audio goes to the server in binary WebSocket messages of exactly 2040 bytes (16-bit
+  mono), the last one filled with silence; text messages after the first audio are padded
+  with spaces so that every frame on the wire has a multiple of 8 bytes. nemo-speech
+  0.3.0 drops the connection when a frame header straddles its 4096-byte read buffer.
+- If the server closes the connection or reports an error in mid-dictation or while
+  `finishing`, the app connects again by itself (starting the server again if it has ended)
+  and sends the session's audio from the beginning, as fast as the server takes it, then
+  the live audio. Recording goes on meanwhile. The words already shown stay until the
+  repetition has got as far; no word appears twice.
+- Only when three connections in a row end without getting further is it a failure (stage
+  `error`, the longest text so far copied).
+- When the user stops, the last 250 ms still in the microphone's buffer are included. If the
+  recogniser is behind, `finishing` waits as long as it makes progress, and gives up after
+  10 s without any message from it, with the longest text so far.
 
 ## Finishing
 - Final text: the engine's `finish()`.
@@ -57,6 +101,9 @@ A toggle during `finishing` is remembered and starts a new session after the pas
   the paste keys of the app focused at that moment. Never send backspaces.
 - `ydotool` missing or failing, or no focused app: the text stays in the
   clipboard, stage `done`, status `Copied, press Ctrl+V`. Not an error.
+- Pasting is optional. `paste=auto` (default) pastes when `ydotool` works, `paste=never`
+  only copies: no key is ever sent, and it ends like a missing `ydotool`. Nothing in the
+  app or its setup requires `ydotool`; setup says in one line how to add it.
 - The clipboard cannot be verified: stage `error`, and no keys are sent.
 - Paste delivered: stage `done`, status `Pasted`.
 - A failure while `listening` or `finishing` (speech server, microphone) never
@@ -80,7 +127,7 @@ A toggle during `finishing` is remembered and starts a new session after the pas
   the stage is `listening` or `finishing`. The window stays visible until the
   closing animation has ended.
 - objectNames: `notchShape`, `finalText`, `heardText`, `statusText`,
-  `stopButton`.
+  `stopButton`, `wordsButton`.
 - Maximum height of the shape: 50% of the height of the screen it is on
   (`root.maximumShapeHeight`, whole pixels). The surface is no taller than half of
   the tallest connected screen plus a small margin.
@@ -100,6 +147,25 @@ A toggle during `finishing` is remembered and starts a new session after the pas
 - The user's words: `$SAYLINE_WORDS`, else `<GenericConfigLocation>/sayline/words.txt`,
   one per line. A line whose first visible character is `#` is a comment (`C#` is
   a word). Read at every session start; files up to 1 MiB are read completely.
+  If the default file does not exist it is created with a short explanation in comments
+  and one entry, `Sayline`, which is used from that first session on. An existing file is
+  never changed.
+
+## AppImage (packaging/appimage/)
+- `Sayline-<version>-x86_64.AppImage`: one file with Sayline, its Qt, and the engine. It
+  starts on current KDE Plasma 6 (Wayland) distributions without installing packages for
+  Qt, and works on every x86-64 CPU from x86-64-v2 on, using faster instructions
+  where the CPU has them.
+- `--install` sets up the desktop integration for the current user (D-Bus activation,
+  the KWin shortcut Ctrl+Space, menu entry and icon, history clean-up timer) for the
+  AppImage at its present place; run again after moving it. `--uninstall` removes
+  exactly these. Neither needs root, nor touches transcripts, words or models.
+- `--check` lists what is there and what is missing, one line each, with what to do:
+  Plasma 6 on Wayland, `nemo-speech`, `wl-copy` and `wl-paste`, the language model
+  (optional: better text), `ydotool` with a reachable daemon (optional: automatic paste).
+  Exit code 0 when dictation can work, also without the optional ones.
+- Without Plasma 6 it says so and exits with an error; it never crashes for that reason.
+- Models are not in the file. `--fetch-model` downloads the language model, verified.
 
 ## Engine (engine/, no Qt)
 `LiveFormatter` in `engine/live_formatter.h`; one thread only.
@@ -107,6 +173,8 @@ A toggle during `finishing` is remembered and starts a new session after the pas
   and the case of a first letter, turn a spoken number that starts a list item
   into `1.`, and replace heard words by a listed word.
 - Listed words keep exactly the capitals they have in the list.
+- A list item is written `1. Text`: one space after the marker, and the first letter
+  of the item is a capital unless a listed word says otherwise.
 - A heard word that is itself listed is never replaced by another listed word.
 - At most 200 listed words (`kMaxListed`) of 64 bytes each (`kMaxListedBytes`) are
   used, in file order. Comments, blanks and duplicates do not count. The rest is

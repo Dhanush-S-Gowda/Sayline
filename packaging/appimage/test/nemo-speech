@@ -1,0 +1,58 @@
+#!/usr/bin/python3 -I
+# Stands in for `nemo-speech serve`: answers /ready and the realtime WebSocket
+# with a fixed transcript. Writes its arguments and environment for the test.
+import base64, hashlib, json, os, socketserver, struct, sys
+
+TEXT = "hello world this is a test of the app image did it work"
+port = int(sys.argv[sys.argv.index("--port") + 1])
+with open(os.path.expanduser("~/child-env.nemo-speech"), "w") as f:
+    f.write("".join(f"{k}={v}\n" for k, v in sorted(os.environ.items())))
+
+class Handler(socketserver.StreamRequestHandler):
+    def handle(self):
+        request = self.rfile.readline().decode()
+        headers = {}
+        while (line := self.rfile.readline().decode().strip()):
+            key, _, value = line.partition(":")
+            headers[key.lower()] = value.strip()
+        if "sec-websocket-key" not in headers:
+            body = b'{"ready":true}'
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body))
+            return
+        accept = base64.b64encode(hashlib.sha1((headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+        self.send({"type": "session.created"})
+        heard = False
+        while (message := self.receive()) is not None:
+            opcode, data = message
+            if opcode == 8: return
+            if opcode == 1:
+                kind = json.loads(data).get("type")
+                if kind == "session.update": self.send({"type": "session.updated"})
+                elif kind == "input_audio_buffer.commit":
+                    self.send({"type": "conversation.item.input_audio_transcription.completed", "transcript": TEXT})
+                    self.send({"type": "input_audio_buffer.committed"})
+            elif opcode == 2 and not heard:
+                heard = True
+                print("audio received", flush=True)
+                self.send({"type": "conversation.item.input_audio_transcription.delta", "transcript": TEXT})
+
+    def send(self, value):
+        data = json.dumps(value).encode()
+        size = bytes([len(data)]) if len(data) < 126 else b"\x7e" + struct.pack(">H", len(data))
+        self.wfile.write(b"\x81" + size + data)
+        self.wfile.flush()
+
+    def receive(self):
+        head = self.rfile.read(2)
+        if len(head) < 2: return None
+        length = head[1] & 127
+        if length == 126: length = struct.unpack(">H", self.rfile.read(2))[0]
+        elif length == 127: length = struct.unpack(">Q", self.rfile.read(8))[0]
+        mask = self.rfile.read(4) if head[1] & 128 else bytes(4)
+        data = self.rfile.read(length)
+        return head[0] & 15, bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+socketserver.ThreadingTCPServer.daemon_threads = True
+socketserver.ThreadingTCPServer(("127.0.0.1", port), Handler).serve_forever()

@@ -332,6 +332,9 @@ Window {
         readonly property real groupLeft: pinnedLeft ? inset
             : Math.round((width - 18 - 8 - root.statusWidth) / 2)
         readonly property real timeLeft: width - inset - timeText.width
+        // 0: the pencil stands beside the time. 1: it has made room for the stop button.
+        property real stopRoom: root.openWanted && root.stage === "listening" ? 1 : 0
+        Behavior on stopRoom { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
 
         TextMetrics {
             id: statusMetrics
@@ -420,10 +423,17 @@ Window {
             x: header.timeLeft - width - 10
             y: Math.round(header.middle - height / 2)
             readonly property bool wanted: root.openWanted && root.stage === "listening"
-            opacity: wanted ? root.bodyAlpha : 0
+            opacity: wanted && header.stopRoom === 1 ? root.bodyAlpha : 0  // never over the pencil
             visible: opacity > 0
             enabled: wanted
             onClicked: previewMode ? root.model.finish() : root.model.Toggle()
+        }
+        WordsButton {
+            objectName: "wordsButton"
+            x: header.timeLeft - width - 4 - header.stopRoom * (stopButton.width + 10)
+            y: Math.round(header.middle - height / 2)
+            visible: header.listening && root.stage === "listening"
+            onClicked: if (!previewMode) root.model.EditWords()  // the demo opens nothing
         }
     }
 

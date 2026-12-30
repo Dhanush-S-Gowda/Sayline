@@ -50,6 +50,19 @@ P = policy_test.cjs. **Not automated** rows give the reason.
 | finishing at most 4 s; late short word kept | C stoppingBeforeAnythingWasSaid, aShortWordStillOnItsWayIsNotLost |
 | Toggle during finishing starts a new session after the paste | C toggleDuringFinishing..., aRememberedToggle... |
 
+## Focus
+| Statement | Tests |
+|---|---|
+| Bridge connected, no app: starts and ends `Copied, press Ctrl+V` | C aConnectedBridgeWithoutAnApp..., aSessionStartedWithoutAnApp... |
+| Bridge not connected within 5 s: error | C aBridgeThatDoesNotConnect..., missingFocusWaitsBeforeStartingModel |
+| Reports stay authenticated | C focusReportsOutsideDBusAreRejected; K, B (token) |
+| `ready` over real D-Bus with the token | **Not automated**: C sets the bridge state directly |
+| Notch activated at start: target activated and reported; none: no app, before ready | K focus cases, B theNotchActiveAtStart... |
+| Notch activated later: last used window again, once, never reported | K focus cases, B theNotchActivatedLater... |
+| Desktop and panels are no app; an ordinary shell window is one | K focus cases, B theDesktopAndPanelsAreNoApp |
+| Placed on the target's monitor, also desktop or panel | K focus cases, B |
+| The real compositor refusing or delaying activation | **Not automated** |
+
 ## Finishing
 | Statement | Tests |
 |---|---|
@@ -68,6 +81,42 @@ P = policy_test.cjs. **Not automated** rows give the reason.
 | status ends `Text copied.` only once verified | C aFailureCopies..., anUnverifiedCopyAfterAFailureIsNotClaimed |
 | error survives idle shutdown | C anErrorSurvivesTheIdleShutdown |
 | A real microphone or speech server failing | **Not automated**: stood in for by the server error message and fail() |
+
+## Audio (A = audio_test.cpp, against a fake speech server)
+| Statement | Tests |
+|---|---|
+| Audio kept until the session ends, never on disk; next session starts empty | A theAudioIsNeverWrittenToDisk (sandbox incl. TMPDIR), theNextSessionStartsWithEmptyAudio |
+| Binary messages of exactly 2040 bytes, last filled with silence | A theAudioArrivesAsGiven..., every wireFault check |
+| Text after first audio padded to frames of 8n bytes | A wireFault (frame size computed from payload size) |
+| Dropped or erring server, mid-dictation or finishing: reconnect, all from the start, then live; no word twice or missing; shown text stays | A aLostConnectionLosesNothing |
+| Server started again if it has ended | A aServerThatEndsIsStartedAgain |
+| Three connections without progress: error, longest text copied | A threeConnections..., progressInBetweenStartsTheCountAgain |
+| finishing waits while there is progress; 10 s without a message gives up | A aSlowServer..., tenSecondsWithoutAMessage... |
+| Last 250 ms of the microphone buffer included | **Not automated**: needs a microphone |
+| The real nemo-speech 4096-byte buffer | **Not automated**: only the sizes that avoid it are checked |
+
+## Pasting is optional, Settings
+| Statement | Tests |
+|---|---|
+| paste=never: no key, no ydotool, `Copied, press Ctrl+V`, copied once | C pasteNeverOnlyCopies |
+| auto, missing file, unknown value behave as auto | C anyOtherSettingPastes, (missing file: all other C tests) |
+| Read at every session start | C thePasteSettingIsReadAtEverySessionStart |
+| `--paste never/auto` writes, exits 0, no bus or display, keeps other keys, starts nothing | paste_cli_test.sh |
+| Other values: error, exit 1, file unchanged | paste_cli_test.sh |
+| Setup does not require ydotool, says so in one line; other requirements still required | installer_test.sh |
+
+## Editing the words
+| Statement | Tests |
+|---|---|
+| `wordsButton`, accessible name, in shape and inputRect, left of stop | W theWordsButtonSitsLeftOfStop... |
+| Visible and clickable only while listening | W theWordsButtonIsVisibleOnlyWhileListening |
+| Quieter than the stop button | **Not automated**: look only |
+| A click calls EditWords once, never Toggle; preview opens nothing | W aClickOnTheWordsButton..., theWordsButtonOfThePreview... |
+| Opens the words file (default or $SAYLINE_WORDS), creates a missing one, keeps an existing one | C editWordsOpensTheWordsFile, editWordsCreatesAMissingFile... |
+| Dictation goes on; this session copied only; the next pastes with the edited words | C afterEditingThisSessionIsOnlyCopied... |
+| A failing open changes nothing and is logged | C anEditorThatCannotOpenChangesNothing |
+| EditWords not on D-Bus | C editWordsIsForTheWindowNotForDBus (method kind; no bus in the test) |
+| The user's real default editor | **Not automated**: a URL handler stands in |
 
 ## Window
 | Statement | Tests |
@@ -103,6 +152,9 @@ P = policy_test.cjs. **Not automated** rows give the reason.
 | $SAYLINE_LM, else default data location | C theModelIsFoundWhereTheSpecSays |
 | $SAYLINE_WORDS, else default config location | C listedWordsDefault..., theEnvironmentVariableReplaces... |
 | One per line; `#` first = comment; `C#` a word | U wordList, hashes; C aHashInsideAWord... |
+| Missing default file is created (comments + `Sayline`), used in the first session | C aMissingDefaultWordFileIsCreatedWithSayline |
+| An existing file (also empty, comments only) is never changed | C anExistingWordFileIsNeverChanged |
+| Nothing is created when $SAYLINE_WORDS is set | C nothingIsCreatedWhenTheEnvironmentNamesTheWordFile |
 | Read at every session start | C listedWordsAreReadAtEverySessionStart |
 | Up to 1 MiB read completely | C aWordFileOfOneMebibyte...; U hashes |
 
@@ -114,6 +166,7 @@ P = policy_test.cjs. **Not automated** rows give the reason.
 | Never drops, adds, reorders words | M invariant, incremental, revisions, edges, sessions, long, commands, random |
 | Only first-letter case changes | M random, invariant (word comparison) |
 | Spoken list number to `1.` | U listNumbers; M listitems, invariant |
+| List item written `1. Text`: one space, capital unless listed says otherwise | M listformat (every marker that appears, live and whole) |
 | May replace heard words by a listed word | M listed, fulllist |
 | Listed words keep the list's capitals | M listed, heardlisted |
 | A listed heard word is never replaced by another | M heardlisted, fulllist |

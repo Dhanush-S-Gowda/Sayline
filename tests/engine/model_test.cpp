@@ -7,11 +7,17 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <thread>
 #include "check.h"
 #include "live_formatter.h"
 
 using namespace sayline;
 using Words = std::vector<std::string>;
+
+// The model threads wait for each other actively: never more of them than cores.
+static int cores(int wanted) {
+    return std::min(wanted, std::max(1, int(std::thread::hardware_concurrency())));
+}
 
 // Runs of letters and digits, as UTF-8. Everything else is punctuation or space.
 static Words runs(const std::string &s) {
@@ -141,7 +147,7 @@ static const Words &texts() {
 }
 
 static void invariant(const std::string &model) {
-    LiveFormatter f(model, {});
+    LiveFormatter f(model, {}, cores(2));
     for (const auto &t : texts()) CHECK_WORDS(t, whole(f, t));
     // The recogniser's own punctuation and sentence capitals must not cost words.
     const std::string punctuated = "Hello there. How are you? I'm fine, thanks... See you!";
@@ -149,7 +155,7 @@ static void invariant(const std::string &model) {
 }
 
 static void incremental(const std::string &model) {
-    LiveFormatter f(model, {});
+    LiveFormatter f(model, {}, cores(2));
     for (size_t i = 0; i < 8; ++i) CHECK_WORDS(texts()[i], wordByWord(f, texts()[i]));
     // However the text is split into updates, nothing is lost or repeated.
     const std::string t = texts()[1] + " " + texts()[9] + " " + texts()[14];
@@ -174,7 +180,7 @@ static void incremental(const std::string &model) {
 }
 
 static void revisions(const std::string &model) {
-    LiveFormatter f(model, {});
+    LiveFormatter f(model, {}, cores(2));
     const Words history{
         "i want to sea",
         "i want to see the",
@@ -205,7 +211,7 @@ static void revisions(const std::string &model) {
 }
 
 static void edges(const std::string &model) {
-    LiveFormatter f(model, {});
+    LiveFormatter f(model, {}, cores(2));
     for (const char *empty : {"", "   ", "... . !"}) {
         f.reset(); f.setTranscript(empty, true);
         CHECK(!f.step());
@@ -236,7 +242,7 @@ static void edges(const std::string &model) {
     CHECK_WORDS(many, wordByWord(f, many));
     CHECK_WORDS(texts()[0], whole(f, texts()[0]));
     // Next to a listed word, which must still be written the listed way.
-    LiveFormatter named(model, {"Zorvane"});
+    LiveFormatter named(model, {"Zorvane"}, cores(2));
     for (const auto &t : {huge + " zorvane " + huge, "please ask zorvane about " + huge + " today"}) {
         for (const auto &out : {whole(named, t), wordByWord(named, t)}) {
             CHECK_WORDS(t, out);
@@ -248,9 +254,9 @@ static void edges(const std::string &model) {
 static void sessions(const std::string &model) {
     const std::string secret = "the zanzibar password is swordfish and nobody else should ever read it";
     const std::string next = "please water the plants before you leave the house";
-    LiveFormatter fresh(model, {"Zorvane"});
+    LiveFormatter fresh(model, {"Zorvane"}, cores(2));
     const auto expected = whole(fresh, next);
-    LiveFormatter used(model, {"Zorvane"});
+    LiveFormatter used(model, {"Zorvane"}, cores(2));
     CHECK_WORDS(secret, whole(used, secret));
     // Abandon a session half way, as the controller does on cancel.
     used.reset(); used.setTranscript(secret, false); used.step();
@@ -266,7 +272,7 @@ static void sessions(const std::string &model) {
 }
 
 static void determinism(const std::string &model) {
-    LiveFormatter a(model, {"Zorvane"}), b(model, {"Zorvane"});
+    LiveFormatter a(model, {"Zorvane"}, cores(2)), b(model, {"Zorvane"}, cores(2));
     for (size_t i = 0; i < 6; ++i) {
         const auto first = whole(a, texts()[i]);
         CHECK_EQ(whole(b, texts()[i]), first);
@@ -281,7 +287,7 @@ static void longText(const std::string &model) {
     Words all;
     for (size_t i = 0; all.size() < 1520; ++i)
         for (const auto &w : splitWords(texts()[(i * 7 + i / texts().size()) % texts().size()])) all.push_back(w);
-    LiveFormatter f(model, {}, 4);
+    LiveFormatter f(model, {}, cores(4));
     f.reset();
     constexpr size_t kChunk = 10;
     std::vector<double> seconds;
@@ -322,7 +328,7 @@ static std::string canonListed(const std::string &s) {
 
 static void listed(const std::string &model) {
     const Words list{"Zorvane", "Quillmere", "VeloxDB", "quillctl", "Velmora Prime", "Rayne"};
-    LiveFormatter f(model, list);
+    LiveFormatter f(model, list, cores(2));
     const auto has = [&](const std::string &in, const std::string &want) {
         const auto out = whole(f, in);
         CHECK_MSG(out.find(want) != std::string::npos, "expected \"" << want << "\" in \"" << out << "\" from \"" << in << "\"");
@@ -357,7 +363,7 @@ static void listed(const std::string &model) {
 
 // Spoken punctuation is removed: command phrases are words like any other.
 static void commands(const std::string &model) {
-    LiveFormatter f(model, {});
+    LiveFormatter f(model, {}, cores(2));
     for (const char *t : {"hello comma world full stop new line",
                           "open bracket note close bracket new paragraph question mark",
                           "start key point first next point second stop key point",
@@ -381,7 +387,7 @@ static void fullList(const std::string &model) {
     CHECK_EQ(list.size(), size_t(200));
     CHECK_EQ(ignored, 0);
     CHECK_EQ(list.back(), std::string("Zorvane"));
-    LiveFormatter f(model, list);
+    LiveFormatter f(model, list, cores(2));
     for (const std::string t : {"i sent the email to my colleague zor vain yesterday",
                                 "please send the notes to zorvane before the meeting"}) {
         for (const auto &out : {whole(f, t), wordByWord(f, t, canonListed)}) {
@@ -396,7 +402,7 @@ static void fullList(const std::string &model) {
     // The longest allowed entries must not overfill the model either.
     std::vector<std::string> wide;
     for (int i = 0; i < 200; ++i) wide.push_back(std::string(61, char('b' + i % 20)) + std::to_string(100 + i));
-    LiveFormatter big(model, wide);
+    LiveFormatter big(model, wide, cores(2));
     for (size_t i = 0; i < 3; ++i) CHECK_WORDS(texts()[i], whole(big, texts()[i]));
     CHECK_WORDS("please ask " + wide.back() + " today", whole(big, "please ask " + wide.back() + " today"));
 }
@@ -416,7 +422,7 @@ static void randomWords(const std::string &model) {
         for (size_t i = 0; i < n; ++i) t += (i ? " " : "") + word();
         return t;
     };
-    LiveFormatter f(model, {});
+    LiveFormatter f(model, {}, cores(2));
     for (int i = 0; i < 6; ++i) {
         const auto t = text(1 + rng() % 30);
         CHECK_WORDS(t, whole(f, t));
@@ -485,12 +491,12 @@ static void heardListed(const std::string &model) {
         {{"Anne Marie", "Ann"}, "please ask ann marie to join us"},
     };
     for (const auto &c : cases) {
-        LiveFormatter f(model, c.list);
+        LiveFormatter f(model, c.list, cores(2));
         for (const auto &out : {whole(f, c.heard), wordByWord(f, c.heard, lower)})
             CHECK_WORDS(lower(c.heard), lower(out));
     }
     // Recognised as listed, it is written with the capitals of the list.
-    LiveFormatter f(model, {"quillctl", "VeloxDB", "iOS"});
+    LiveFormatter f(model, {"quillctl", "VeloxDB", "iOS"}, cores(2));
     for (const char *t : {"quillctl failed again this morning", "Quillctl failed again this morning",
                           "please restart QUILLCTL now"}) {
         const auto out = whole(f, t);
@@ -512,12 +518,12 @@ static void unusedEntries(const std::string &model) {
     const std::string tooLong = "Zorv" + std::string(59, 'a') + "NE";  // 65 bytes
     CHECK_EQ(tooLong.size(), size_t(65));
     list.push_back(tooLong);
-    LiveFormatter f(model, list);
+    LiveFormatter f(model, list, cores(2));
     const std::string t = "please restart quillctl before lunch";
     const auto out = whole(f, t);
     CHECK_WORDS(t, out);
     CHECK_MSG(out.find("QuillCTL") == std::string::npos, "the 201st entry was used: " << out);
-    LiveFormatter g(model, {tooLong});
+    LiveFormatter g(model, {tooLong}, cores(2));
     const std::string u = "please ask " + lower(tooLong) + " today";
     const auto got = whole(g, u);
     CHECK_WORDS(u, got);
@@ -526,7 +532,7 @@ static void unusedEntries(const std::string &model) {
 
 // Only a spoken number that STARTS a list item may become a digit.
 static void listItems(const std::string &model) {
-    LiveFormatter f(model, {});
+    LiveFormatter f(model, {}, cores(2));
     for (const char *t : {"i have one dog and two cats", "she came first in the second race",
                           "no one knows which of the three it was"}) {
         const auto out = whole(f, t);
@@ -545,6 +551,71 @@ static void listItems(const std::string &model) {
     CHECK_MSG(numbered >= 1, "no clearly dictated list was ever numbered");
 }
 
+// "A list item is written `1. Text`": one space after the marker, then a capital,
+// unless a listed word says otherwise. The inputs hold no digits, so every number
+// in an output is a list marker. Returns how many markers had text behind them.
+static int markers(const std::string &out, const Words &list) {
+    int seen = 0;
+    for (size_t i = 0; i < out.size();) {
+        if (!std::isdigit((unsigned char)out[i])) { ++i; continue; }
+        const size_t start = i;
+        while (i < out.size() && std::isdigit((unsigned char)out[i])) ++i;
+        const std::string where = "marker at " + std::to_string(start) + " of \"" + out + "\"";
+        CHECK_MSG(start == 0 || out[start - 1] == '\n', "not at the start of a line: " << where);
+        if (i == out.size() || out.substr(i) == ".") break;  // the item is still to come
+        CHECK_MSG(out[i] == '.', "no full stop after the number: " << where);
+        if (i + 1 >= out.size()) break;
+        const size_t text = i + 2;
+        const bool oneSpace = out[i + 1] == ' ' && text < out.size() && !std::isspace((unsigned char)out[text])
+            && !std::ispunct((unsigned char)out[text]);
+        CHECK_MSG(oneSpace, "not exactly one space and then the text: " << where);
+        if (!oneSpace) continue;
+        ++seen;
+        bool listed = false;
+        for (const auto &w : list) listed = listed || out.compare(text, w.size(), w) == 0;
+        if (listed) continue;
+        const unsigned char a = out[text], b = text + 1 < out.size() ? out[text + 1] : 0;
+        const bool small = std::islower(a) || (a == 0xC3 && b >= 0xA0 && b != 0xB7);
+        CHECK_MSG(!small, "the item does not start with a capital: " << where);
+        for (const auto &w : list)
+            CHECK_MSG(lower(out.substr(text, w.size())) != lower(w), "capitals of the list lost: " << where);
+    }
+    return seen;
+}
+
+static void listFormat(const std::string &model) {
+    const Words list{"quillctl", "iOS"};
+    LiveFormatter f(model, list, cores(2));
+    int total = 0;
+    for (const std::string t : {
+             "here are the steps one open the app two press the button three start talking",
+             "Here are the steps. One, open the app. Two, press the button. Three, start talking.",
+             "my goals. first finish the report. second send it to the team. third go home",
+             "My goals: first, finish the report, second, send it to the team, and third, go home.",
+             "shopping list one. milk. two. eggs. three. bread.",
+             "there are two options one, we wait two, we ship today",
+             "to do first quillctl restart second iOS update third \xc3\xa9" "clairs from the bakery"}) {
+        const auto out = whole(f, t);
+        CHECK_WORDS(t, out);
+        std::cerr << "  whole: " << out << std::endl;
+        total += markers(out, list);
+        // Word by word: what is already formatted obeys the rule at every update.
+        f.reset();
+        const auto words = splitWords(t);
+        for (size_t n = 1; n <= words.size(); ++n) {
+            f.setTranscript(joinWords(words, 0, n), n == words.size()); drain(f);
+            const int before = g_failures;
+            markers(f.formatted(), list);
+            if (g_failures != before) break;  // one report per input is enough
+        }
+        const auto live = f.finish();
+        CHECK_WORDS(t, live);
+        std::cerr << "  live:  " << live << std::endl;
+        total += markers(live, list);
+    }
+    std::cerr << total << " list markers checked" << std::endl;
+}
+
 // Short dictations where the punctuation is beyond dispute. Each case states
 // the substrings a correct result must contain ('^' anchors the start, '$' the end).
 static void quality(const std::string &model) {
@@ -557,13 +628,13 @@ static void quality(const std::string &model) {
         {"the meeting starts at nine o'clock", {"^The", "o'clock.$"}},
         {"i will send you the file tomorrow morning", {"^I will", "morning.$"}},
         {"we bought apples oranges and bananas", {"apples,", "bananas.$"}},
-        {"my name is john and i live in london", {"^My", "london.$"}},
+        {"my name is john and i live in london", {"^My", "London.$"}},
         {"the cat sat on the mat the dog slept by the door", {"mat. The", "door.$"}},
         {"can you help me with this please", {"^Can", "?$"}},
         {"thank you for your time", {"^Thank", "time.$"}},
         {"this is the end of the report", {"^This", "report.$"}},
     };
-    LiveFormatter f(model, {});
+    LiveFormatter f(model, {}, cores(2));
     int total = 0, met = 0;
     for (const auto &c : cases) {
         const auto out = whole(f, c.in);
@@ -588,7 +659,7 @@ int main(int argc, char **argv) {
     const std::map<std::string, void (*)(const std::string &)> suites{
         {"invariant", invariant}, {"incremental", incremental}, {"revisions", revisions}, {"edges", edges},
         {"sessions", sessions}, {"determinism", determinism}, {"long", longText}, {"listed", listed}, {"quality", quality}, {"commands", commands}, {"fulllist", fullList},
-        {"random", randomWords}, {"heardlisted", heardListed}, {"unused", unusedEntries}, {"listitems", listItems}};
+        {"random", randomWords}, {"heardlisted", heardListed}, {"unused", unusedEntries}, {"listitems", listItems}, {"listformat", listFormat}};
     const auto it = argc == 2 ? suites.find(argv[1]) : suites.end();
     if (it == suites.end()) { std::cerr << "usage: engine_model_test SUITE" << std::endl; return 2; }
     const auto model = requireModel();

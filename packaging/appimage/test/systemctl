@@ -1,0 +1,3 @@
+#!/bin/sh
+# No systemd in the container: note what would have been asked.
+echo "$@" >> "$HOME/systemctl.log"

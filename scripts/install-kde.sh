@@ -14,16 +14,12 @@ if [[ -z "$qdbus_bin" ]] || ! command -v kwriteconfig6 >/dev/null 2>&1; then
     printf '%s\n' 'This installer requires Plasma 6, Qt qdbus, and kwriteconfig6.' >&2
     exit 1
 fi
-for dependency in cmake nemo-speech ydotool wl-copy wl-paste systemctl; do
+for dependency in cmake nemo-speech wl-copy wl-paste systemctl; do
     if ! command -v "$dependency" >/dev/null 2>&1; then
         printf 'Missing required command: %s\n' "$dependency" >&2
         exit 1
     fi
 done
-if ! ydotool key --help >/dev/null 2>&1; then
-    printf '%s\n' 'ydotool cannot connect to its daemon. Configure ydotoold and its socket permissions first.' >&2
-    exit 1
-fi
 # CMake caches embed the absolute source path. Rebuild after a folder move.
 cache_home=""
 if [[ -f "$project_dir/build/CMakeCache.txt" ]]; then
@@ -99,6 +95,10 @@ systemctl --user daemon-reload
 systemctl --user enable --now sayline-history-cleanup.timer
 printf '%s\n' 'Installed: Sayline activation, shortcut, history migration, and cleanup timer are configured.' \
     'If Ctrl+Space is assigned to another app, assign it to KWin → Sayline: toggle dictation.'
+# Optional: without it the finished text is only copied.
+if ! ydotool key --help >/dev/null 2>&1; then
+    printf '%s\n' 'Text will be copied for Ctrl+V. For automatic paste, install ydotool, start ydotoold and give your user access to its socket.'
+fi
 if [[ ! -f "${SAYLINE_LM:-${XDG_DATA_HOME:-$HOME/.local/share}/sayline/models/SmolLM2-135M-Q8_0.gguf}" ]]; then
     printf '%s\n' 'The language model is not installed, so text keeps the recognizer'"'"'s own punctuation.' \
         'To add it: ./scripts/fetch-model.sh'

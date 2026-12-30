@@ -103,7 +103,9 @@ jobs:
       - name: Test
         run: |
           export SAYLINE_LM="$PWD/model-cache/SmolLM2-135M-Q8_0.gguf"
-          ctest --test-dir build-engine -C Release --output-on-failure --no-tests=error --parallel 4 2>&1 | tee test.log
+          # Not more model threads than cores: they wait for each other actively.
+          cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo "$NUMBER_OF_PROCESSORS")
+          ctest --test-dir build-engine -C Release --output-on-failure --no-tests=error --parallel "$cores" 2>&1 | tee test.log
       - name: Show the errors
         if: failure()
         run: bash .github/scripts/annotate-failure.sh build.log test.log

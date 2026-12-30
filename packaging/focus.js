@@ -4,6 +4,9 @@ var owner = "@DBUS_OWNER@";
 var token = "@BRIDGE_TOKEN@";
 var appPid = Number("@APP_PID@");
 var watched = {};
+var lastUsed = null;  // the window in use before the notch
+var givingBack = false;
+var reported = null;  // the window id the app has
 function event(kind, details) {
     callDBus(owner, "/Sayline", "org.sayline.Sayline", "BridgeEvent", kind, details, token, function() {});
 }
@@ -75,11 +78,37 @@ function configureOverlay(window) {
         event("error", "Overlay configuration: " + String(error));
     }
 }
-function reportFocus(window) {
-    if (isOverlay(window)) return;
+// The desktop, panels and the like take no pasted text: they count as no app.
+function appId(window) {
+    var app = window && !(window.desktopWindow || window.dock || window.splash || window.onScreenDisplay
+                          || window.notification || window.criticalNotification);
+    return app ? String(window.internalId) : "";
+}
+function sendFocus(window) {
+    reported = appId(window);
     callDBus(owner, "/Sayline", "org.sayline.Sayline", "Focus",
-             window ? String(window.internalId) : "",
-             window ? String(window.resourceClass) : "", token, function() {});
+             reported, reported ? String(window.resourceClass) : "", token, function() {});
+}
+function reportFocus(window) {
+    if (isOverlay(window)) { giveFocusBack(lastUsed); return; }
+    if (window) lastUsed = window;
+    sendFocus(window);
+}
+// The notch never keeps the focus, though the compositor may hand it over.
+function giveFocusBack(previous) {
+    if (givingBack) return;  // never chase an activation we caused
+    var usable = previous && !isOverlay(previous) && findWindow(String(previous.internalId))
+        && !previous.minimized
+        && (!previous.desktops || !previous.desktops.length || !workspace.currentDesktop
+            || previous.desktops.indexOf(workspace.currentDesktop) >= 0);
+    if (usable) {
+        givingBack = true;
+        workspace.activeWindow = previous;
+        givingBack = false;
+        lastUsed = previous;
+    }
+    var back = usable && !isOverlay(workspace.activeWindow) ? previous : null;
+    if (appId(back) !== reported) sendFocus(back);
 }
 workspace.windowAdded.connect(configureOverlay);
 workspace.windowActivated.connect(function(window) {
@@ -91,5 +120,14 @@ workspace.windowActivated.connect(function(window) {
 });
 var initialWindows = workspace.stackingOrder;
 for (var i = 0; i < initialWindows.length; ++i) configureOverlay(initialWindows[i]);
-reportFocus(workspace.activeWindow);
-event("ready", "KWin focus and overlay hooks connected");
+// The report goes first: a waiting session starts at "ready".
+function start(targetId) {
+    if (isOverlay(workspace.activeWindow)) giveFocusBack(findWindow(targetId));
+    else reportFocus(workspace.activeWindow);
+    event("ready", "KWin focus and overlay hooks connected");
+}
+// On a cold start the notch may be up already; the shortcut saw what was in use.
+if (isOverlay(workspace.activeWindow))
+    callDBus(owner, "/Sayline", "org.sayline.Sayline", "PlacementTarget", start);
+else
+    start("");

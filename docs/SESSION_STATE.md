@@ -23,6 +23,10 @@ version=0.5.0 (CMakeLists.txt). Previous release: 0.4.0. Root CMake minimum: 3.2
 - Lifecycle: Ctrl+Space stops audio and the notch stays through finishing and done. The model and Qt stay warm for 5 min after the notch hides, then exit together. A shown error survives the idle shutdown until a toggle. The backend is owned by the app and never killed if it belongs to someone else (port 18080 check in Controller::ensureBackend).
 - Diagnosing a missing paste: read sayline.log around clipboard.*, insertion.*, focus.changed, bridge.* and overlay.*, plus the session JSON. asr.event and shortcut.toggle alone prove nothing about delivery.
 
+- Lost speech: nemo-speech 0.3.0 drops the connection when it is behind and a WebSocket frame header straddles its 4096-byte buffer. Send 2040-byte payloads and keep the session's audio for a replay (docs/TODO.md "Lost speech").
+- The notch itself can be KWin's active window at a cold start; the focus helper must skip it (packaging/focus.js).
+- Pasting is optional: settings.ini `[output] paste`, `sayline --paste auto|never`. After the pencil button that session is only copied.
+
 ## Upgrade and state
 - Installer (scripts/install-kde.sh) stops old and new instances, runs the headless state migration (`--migrate-state`), verifies activation and the shortcut, removes obsolete integration, and enables the hourly cleanup timer. Old names appear only in migration and cleanup code and its tests.
 - State directory: $XDG_STATE_HOME/sayline, else ~/.local/state/sayline. Log sayline.log (2 MiB, one rotation). Transcripts transcripts/session-*.json, pruned after 24 h.

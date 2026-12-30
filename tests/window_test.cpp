@@ -2,6 +2,8 @@
 // offscreen with a fake `dictation`. The screen size comes from the platform, so
 // the same tests run on two screen heights (see CMakeLists.txt).
 #include <QtTest>
+#include <QAccessible>
+#include <QDesktopServices>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlNetworkAccessManagerFactory>
@@ -53,6 +55,8 @@ public:
     double level() const { ++reads; return 0.3; }
     int elapsed() const { ++reads; return 3; }
     Q_INVOKABLE void Toggle() { ++toggles; }
+    Q_INVOKABLE void EditWords() { ++edits; }
+    int edits = 0;
     void set(const QString &stage_, const QString &formatted_ = {}, const QString &pending_ = {}, const QString &status_ = {}) {
         s = stage_; f = formatted_; p = pending_; h = formatted_ + ' ' + pending_; st = status_;
         emit changed();
@@ -166,6 +170,16 @@ struct Window {
         QTest::qWait(20);
     }
 };
+
+// Nothing real is ever opened.
+class Opener : public QObject {
+    Q_OBJECT
+public:
+    QList<QUrl> opened;
+public slots:
+    void open(const QUrl &url) { opened << url; }
+};
+static Opener g_opener;
 
 class WindowTest : public QObject {
     Q_OBJECT
@@ -687,6 +701,84 @@ private slots:
         QVERIFY2(g_loads.isEmpty(), qPrintable(g_loads.join(' ')));
     }
 
+    // --- the button that edits the words ---
+    void theWordsButtonIsVisibleOnlyWhileListening_data() {
+        QTest::addColumn<QString>("stage");
+        QTest::addColumn<bool>("text");
+        for (const auto *stage : {"preparing", "listening", "finishing", "done", "error"})
+            for (bool text : {false, true})
+                QTest::addRow("%s%s", stage, text ? " with text" : "") << QString(stage) << text;
+    }
+    void theWordsButtonIsVisibleOnlyWhileListening() {
+        QFETCH(QString, stage); QFETCH(bool, text);
+        OPEN(w);
+        w.model.set("preparing", {}, {}, "Loading\u2026"); QVERIFY(w.settle());
+        w.model.set(stage, text ? lines(3) : QString(), {}, "Status.");
+        QVERIFY(w.settle(700));
+        auto *button = w.find("wordsButton");
+        QVERIFY2(button, "no wordsButton");
+        QCOMPARE(shown(button) && button->isEnabled(), stage == "listening");
+    }
+    void theWordsButtonSitsLeftOfStopInsideTheShape_data() {
+        QTest::addColumn<int>("count");
+        QTest::newRow("bare notch") << 0;
+        QTest::newRow("a few lines") << 3;
+        QTest::newRow("at the limit") << 60;
+    }
+    void theWordsButtonSitsLeftOfStopInsideTheShape() {
+        QFETCH(int, count);
+        OPEN(w);
+        w.listen(count ? lines(count) : QString()); QVERIFY(w.settle(900));
+        auto *button = w.find("wordsButton");
+        QVERIFY2(button && shown(button), "no visible wordsButton");
+        const auto r = Window::rect(button), stop = Window::rect(w.stop);
+        QVERIFY(r.width() >= 12 && r.height() >= 12);
+        QVERIFY2(w.shapeRect().adjusted(-0.5, -0.5, 0.5, 0.5).contains(r), "outside the shape");
+        QVERIFY2(w.inputRect().contains(r), "outside inputRect");
+        if (count) QVERIFY(shown(w.stop));
+        if (shown(w.stop)) {
+            QVERIFY2(!r.intersects(stop), "overlaps the stop button");
+            QVERIFY2(r.right() <= stop.left() + 0.5, "not left of the stop button");
+        }
+        auto *accessible = QAccessible::queryAccessibleInterface(button);
+        QVERIFY2(accessible, "no accessible interface");
+        QCOMPARE(accessible->text(QAccessible::Name), QString("Edit your words"));
+    }
+    void aClickOnTheWordsButtonEditsOnceAndNeverToggles_data() { theWordsButtonSitsLeftOfStopInsideTheShape_data(); }
+    void aClickOnTheWordsButtonEditsOnceAndNeverToggles() {
+        QFETCH(int, count);
+        OPEN(w);
+        g_opener.opened.clear();
+        w.listen(count ? lines(count) : QString()); QVERIFY(w.settle(900));
+        auto *button = w.find("wordsButton");
+        QVERIFY2(button && shown(button), "no visible wordsButton");
+        const auto centre = Window::rect(button).center().toPoint();
+        QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, centre);
+        QTest::qWait(150);
+        QCOMPARE(w.model.edits, 1);
+        QCOMPARE(w.model.toggles, 0);
+        QVERIFY2(g_opener.opened.isEmpty(), "the window opened something itself");
+        w.model.set("finishing", "Words.", {}, "Finishing\u2026"); QVERIFY(w.settle());
+        QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, centre);
+        QTest::qWait(100);
+        QCOMPARE(w.model.edits, 1);
+    }
+    void theWordsButtonOfThePreviewOpensNothing() {
+        g_opener.opened.clear();
+        Window w(true);
+        QVERIFY(w.complete());
+        QTRY_VERIFY_WITH_TIMEOUT(shown(w.find("wordsButton")), 8000);
+        QTest::qWait(400);
+        auto *button = w.find("wordsButton");
+        QTRY_VERIFY_WITH_TIMEOUT(shown(button), 8000);
+        QTest::mouseClick(w.window, Qt::LeftButton, Qt::NoModifier, Window::rect(button).center().toPoint());
+        QTest::qWait(300);
+        QCOMPARE(w.model.edits, 0);
+        QCOMPARE(w.model.toggles, 0);
+        QCOMPARE(w.model.reads, 0);
+        QVERIFY(g_opener.opened.isEmpty());
+    }
+
     // --- clicks ---
     void inputRectIsTheVisibleShape() {
         OPEN(w);
@@ -825,6 +917,7 @@ int main(int argc, char **argv) {
     if (!size.isEmpty() && (app.screens().size() != size.split(',').size()
             || app.primaryScreen()->geometry().height() != size.split(',').first().split('x').value(1).toInt()))
         qFatal("the requested screens were not applied");
+    QDesktopServices::setUrlHandler("file", &g_opener, "open");
     WindowTest test;
     return QTest::qExec(&test, argc, argv);
 }

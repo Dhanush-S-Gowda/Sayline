@@ -73,7 +73,7 @@ std::string asListNumber(const std::string &words) {
     const int k = listNumberWords(parts);
     if (!k) return {};
     auto rest = joinWords(parts, size_t(k));
-    if (!rest.empty() && !isPronounI(rest) && rest[0] >= 'a' && rest[0] <= 'z') rest[0] -= 32;
+    capitalize(rest);
     return std::to_string(numberOf(parts[size_t(k) - 1])) + "." + (rest.empty() ? "" : " " + rest);
 }
 int count(const std::string &s, const std::string &what) {
@@ -109,6 +109,23 @@ bool afterLineBreakDigits(const std::string &s) {
 
 bool isPronounI(const std::string &w) {
     return !w.empty() && w[0] == 'I' && (w.size() == 1 || !(alpha(w[1]) || digit(w[1]) || w[1] == '_') || w.compare(1, 3, "’") == 0);
+}
+void capitalize(std::string &w) {
+    if (w.empty()) return;
+    if (w[0] >= 'a' && w[0] <= 'z') { w[0] -= 32; return; }
+    const unsigned char a = w[0], b = w.size() > 1 ? w[1] : 0;
+    if (a < 0xC3 || a > 0xC5 || (b & 0xC0) != 0x80) return;  // U+00C0..U+017F
+    unsigned c = (a & 0x1Fu) << 6 | (b & 0x3Fu);
+    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) c -= 0x20;  // not the division sign; ß has no capital here
+    else if (c == 0xFF) c = 0x178;                       // ÿ
+    else if (c == 0x131) c = 'I';                        // dotless i
+    else if (c == 0x17F) c = 'S';                        // long s
+    // Pairs next to each other: the capital is the even one, or the odd one.
+    else if (((c >= 0x100 && c <= 0x137) || (c >= 0x14A && c <= 0x177)) && c % 2) --c;
+    else if (((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) && c % 2 == 0) --c;
+    else return;
+    if (c < 0x80) w.replace(0, 2, 1, char(c));
+    else { w[0] = char(0xC0 | c >> 6); w[1] = char(0x80 | (c & 0x3F)); }
 }
 std::string withoutPossessive(const std::string &w) {
     if (endsWith(w, "'s")) return w.substr(0, w.size() - 2);

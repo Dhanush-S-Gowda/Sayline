@@ -27,6 +27,28 @@ size_t tail(const std::string &s, size_t bytes) {
     while (at < s.size() && (s[at] & 0xC0) == 0x80) ++at;
     return at;
 }
+// The text ends with "1." at the start of a line. Words carry no full stop of
+// their own, so only a list marker looks like that.
+bool endsWithMarker(const std::string &s) {
+    if (s.size() < 2 || s.back() != '.') return false;
+    size_t i = s.size() - 1;
+    while (i && s[i - 1] >= '0' && s[i - 1] <= '9') --i;
+    return i + 1 < s.size() && (!i || s[i - 1] == '\n');
+}
+// A word written after `s` begins the text, a line or a sentence.
+bool startsSentence(std::string s) {
+    static const std::vector<std::string> openers{"\"", "'", "“", "‘", "(", "[", "{", "«", "¿", "¡"};
+    static const std::vector<std::string> closers{"\"", "'", "”", "’", ")", "]", "}", "»"};
+    s = strip(s, openers, false);
+    const size_t end = s.find_last_not_of(" \t");
+    if (end == std::string::npos || s[end] == '\n') return true;
+    if (end + 1 == s.size()) return false;  // joined to what is before: "example.com"
+    s = strip(s.substr(0, end + 1), closers, false);
+    return !s.empty() && (s.back() == '.' || s.back() == '?' || s.back() == '!');
+}
+bool loneI(const std::string &w) {  // i, i'm, i'll ... as heard
+    return w == "i" || w.rfind("i'", 0) == 0 || w.rfind("i’", 0) == 0;
+}
 }  // namespace
 
 std::vector<std::string> transcriptWords(const std::string &text) {
@@ -91,6 +113,9 @@ void LiveFormatter::setTranscript(const std::string &text, bool flush) {
         m_words = std::move(r.words); m_stable = r.stable;
         hintNames();
     }
+    // The pronoun is never in doubt: the model reads it the way it is written.
+    for (size_t i = 0; i < m_words.size(); ++i)
+        if (loneI(m_words[i]) && !listedStartsAt(i)) capitalize(m_words[i]);
     rollBack();
 }
 void LiveFormatter::rollBack() {
@@ -113,9 +138,27 @@ std::string LiveFormatter::window() {
 std::string LiveFormatter::pending() const {
     return joinWords(m_words, std::min(m_done.size(), m_words.size()));
 }
+bool LiveFormatter::listedStartsAt(size_t i) const {
+    const auto rest = joinWords(m_words, i, i + kMaxListedBytes) + " ";
+    return std::any_of(m_listed.begin(), m_listed.end(), [&](const std::string &w) {
+        if (rest.compare(0, w.size(), w) != 0) return false;
+        const auto head = rest.substr(0, rest.find(' ', w.size()));  // whole words only
+        return head == w || withoutPossessive(head) == w;
+    });
+}
 void LiveFormatter::commit(const std::string &gap, const std::string &word, const std::string &heard) {
-    m_text += gap + word;
-    m_done.push_back(heard.empty() ? word : heard);
+    auto space = gap, shown = word;
+    // "1. Text", however the number and the item arrived: one space.
+    if (endsWithMarker(m_text)) {
+        space = " ";
+        for (const char *open : {"\"", "“", "‘", "(", "[", "{", "«"})
+            if (gap.find(open) != std::string::npos) space += open;
+    }
+    // Capitals beyond doubt do not depend on the model. Every word is written
+    // here, so this holds on every path; only a listed word says otherwise.
+    if (startsSentence(m_text + space) && !listedStartsAt(m_done.size())) capitalize(shown);
+    m_text += space + shown;
+    m_done.push_back(heard.empty() ? shown : heard);
     m_marks.push_back(m_text.size());
 }
 bool LiveFormatter::step() {
@@ -165,11 +208,16 @@ bool LiveFormatter::step() {
     if (m_text.empty()) gap.erase(0, std::min(gap.find_first_not_of(" \n\t"), gap.size()));
     const int k = lower(shown[0]) != lower(right[0]) ? listNumberWords(right) : 0;
     if (k) {  // "one everyone" → "1. Everyone", "and three the" → "3. The"
+        if (!m_text.empty() && std::stoi(shown[0]) > 1)  // one line break between items, no blank line
+            for (size_t at; (at = gap.find("\n\n")) != std::string::npos;) gap.erase(at, 1);
         // An "and" that became part of the number adds nothing itself.
         if (k == 2) { m_text += gap; m_done.push_back(right[0]); m_marks.push_back(m_text.size()); gap.clear(); }
         commit(gap, shown[0], right[size_t(k) - 1]);
-        if (shown.size() > 1) commit(" ", shown[1], right[size_t(k)]);
-    } else commit(gap, shown[0], right[0]);
+        // The item's own word, not the search's: that one capitalised listed words too.
+        if (right.size() > size_t(k)) commit(" ", right[size_t(k)]);
+    // transcriptWords has lowered the recogniser's sentence starts, so a capital
+    // that is left was meant ("K", "Python"): the search only chose the gap.
+    } else commit(gap, upper(right[0][0]) ? right[0] : shown[0], right[0]);
     return true;
 }
 std::string LiveFormatter::finish() {

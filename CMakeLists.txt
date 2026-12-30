@@ -18,7 +18,7 @@ if(NOT SAYLINE_CORE_ONLY)
         Qt6::Multimedia Qt6::WebSockets)
     qt_add_executable(sayline src/main.cpp)
     qt_add_resources(sayline overlay PREFIX "/" FILES
-        qml/Main.qml qml/NotchShape.qml qml/TranscriptView.qml qml/StopButton.qml
+        qml/Main.qml qml/NotchShape.qml qml/TranscriptView.qml qml/StopButton.qml qml/WordsButton.qml
         qml/Waveform.qml qml/BusyDots.qml qml/CheckMark.qml qml/WarningGlyph.qml qml/Spring.qml qml/DemoModel.qml
         packaging/focus.js sound.mp3 sayline-icon.ico)
     target_link_libraries(sayline PRIVATE sayline-core Qt6::Quick Qt6::QuickControls2)

@@ -1,4 +1,6 @@
 #include "runtime.h"
+#include <QSettings>
+#include <QStandardPaths>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -96,6 +98,20 @@ void pruneSessionHistory() {
         if (file.isSymLink()) continue;
         if (file.lastModified() < cutoff) QFile::remove(file.absoluteFilePath());
     }
+}
+static QString settingsPath() {
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/sayline/settings.ini";
+}
+bool pasteEnabled() {
+    return QSettings(settingsPath(), QSettings::IniFormat).value("output/paste").toString() != "never";
+}
+bool setPasteSetting(const QString &value, QString *error) {
+    if (value != "auto" && value != "never") { *error = "--paste takes auto or never."; return false; }
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    settings.setValue("output/paste", value);
+    settings.sync();  // keeps the other keys
+    if (settings.status() != QSettings::NoError) { *error = "Cannot write " + settings.fileName(); return false; }
+    return true;
 }
 void initializeRuntimeLog() {
     QString migrationError;

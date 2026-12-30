@@ -36,6 +36,7 @@ public:
 private:
     void commit(const std::string &gap, const std::string &word, const std::string &heard = {});
     void rollBack();
+    bool listedStartsAt(size_t i) const;  // a listed word begins with input word `i`
     std::string window();  // the end of the text, which the model sees
     std::unique_ptr<Lm> m_lm;
     std::unique_ptr<GapSearch> m_search;

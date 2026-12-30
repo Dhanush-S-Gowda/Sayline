@@ -9,7 +9,7 @@ set_target_properties(engine-units-test engine-model-test PROPERTIES AUTOMOC OFF
 add_test(NAME engine-units COMMAND engine-units-test)
 set_tests_properties(engine-units PROPERTIES TIMEOUT 60 LABELS engine)
 foreach(suite invariant incremental revisions edges sessions determinism long listed quality commands fulllist
-        random heardlisted unused listitems)
+        random heardlisted unused listitems listformat)
     add_test(NAME engine-model-${suite} COMMAND engine-model-test ${suite})
     # Each uses two model threads; do not oversubscribe small CI machines.
     set_tests_properties(engine-model-${suite} PROPERTIES TIMEOUT ${SAYLINE_TEST_TIMEOUT} SKIP_RETURN_CODE 77
