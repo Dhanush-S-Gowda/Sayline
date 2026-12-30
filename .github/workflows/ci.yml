@@ -196,8 +196,8 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DCMAKE_PREFIX_PATH="$QT" \
-            -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
-          cmake --build build --config Release --parallel 4 --target sayline protocol-test 2>&1 | tee build.log
+            -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite" 2>&1 | tee build.log
+          cmake --build build --config Release --parallel 4 --target sayline protocol-test 2>&1 | tee -a build.log
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^(protocol|startup-exit)$' 2>&1 | tee test.log
       - name: Package (Windows)

@@ -7,162 +7,147 @@
 
 <p align="center">
   <strong>Give your keyboard a breather.</strong><br>
-  Live, local voice typing for KDE Plasma on Wayland.
-</p>
-
-<p align="center">
-  <a href="https://dhanush-s-gowda.github.io/Sayline/">
-    <img src="https://img.shields.io/badge/Website-Try%20the%20demo%20%E2%86%97-2563EB?style=for-the-badge" alt="Website: try the interactive demo" height="28">
-  </a>
-  &nbsp;
-  <a href="#quick-start">
-    <img src="https://img.shields.io/badge/Get%20started-Install%20Sayline-1F2937?style=for-the-badge" alt="Get started: install Sayline" height="28">
-  </a>
-</p>
-
-<p align="center">
-  Press <kbd>Ctrl</kbd> + <kbd>Space</kbd>, speak, and press it again. The finished text lands in the app you're using.<br>
-  Powered by NVIDIA Nemotron through NeMo-Speech.cpp, running locally on your computer.
+  Local voice typing for Linux, with experimental Windows and macOS builds.
 </p>
 
 <p align="center">
   <img src="docs/Screenshot.png" alt="The Sayline notch: a black panel at the top of the screen with a waveform, a stop button and the live, punctuated transcript" width="560"><br>
-  <sub>A small notch that grows with your words and never takes focus from your app.</sub>
+  <sub>The notch grows with your words and never takes focus from your app.</sub>
 </p>
 
 ---
 
-## Features
+## What it is
 
-- **A notch, not a window**: a small black notch drops from the top of the
-  screen, grows downwards with your words, and folds back when you stop.
-- **Formatted while you speak**: a small language model adds punctuation,
-  capital letters, quotes, paragraphs, and numbered lists as you go.
-- **Your words, spelled right**: list names and terms once, and Sayline
-  corrects them where they were misheard.
-- **Pasted once, at the end**: nothing is typed while you talk. When you stop,
-  the finished text goes to the clipboard and into the app you are in.
-- **Private**: speech recognition and formatting run on your CPU. No cloud.
+Press **Ctrl+Space**, speak, and press it again. A small black notch at the top of
+the screen shows your words as you say them. When you stop, the text is copied.
+On KDE Plasma 6 on Wayland it is also pasted into the app you were using.
 
-## Your words
+- Speech recognition and text formatting run on your computer. Nothing is sent to a cloud.
+- It adds punctuation, capital letters and line breaks as you go.
+- You can teach it your own names and terms, and fix the words it gets wrong.
 
-Put names and terms in `~/.config/sayline/words.txt`, one per line, spelled the
-way they should be written. A line whose first visible character is `#` is a comment (`C#` is a word). Sayline reads
-the file at the start of every dictation. The pencil button in the notch opens it in
-your text editor; that dictation is then only copied, not pasted. A new list
-contains `Sayline`. Sayline uses the first **200** entries, of up
-to 64 bytes each; anything past that is ignored and noted in `sayline.log`.
+## Install (AppImage, any Linux desktop)
 
-A listed word replaces a heard one only when the two sound alike **and** the
-language model finds that it fits the sentence better.
+You need a 64-bit Intel or AMD CPU (x86-64-v2 or newer) and glibc 2.35 or newer.
 
-## Paste or copy
+1. Download `Sayline-<version>-x86_64.AppImage` and make it executable:
+   ```sh
+   chmod +x Sayline-*-x86_64.AppImage
+   ```
+2. Run the setup from the place where the file will stay. It shows what it will do and asks first:
+   ```sh
+   ./Sayline-*-x86_64.AppImage --setup
+   ```
+   It installs the speech engine (`nemo-speech`), downloads the speech model and the
+   language model (145 MB), and adds a menu entry and the shortcut. Add `--yes` to skip the question.
+3. Check that everything is there:
+   ```sh
+   ./Sayline-*-x86_64.AppImage --check
+   ```
 
-With [`ydotool`](https://github.com/ReimuNotMoe/ydotool) set up, Sayline pastes the text for you. Without it the text is copied and
-the notch says `Copied, press Ctrl+V`. To always copy only, run
-`sayline --paste never`; `sayline --paste auto` turns pasting on again.
+If you move the file, run `--install` again. `--uninstall` removes the desktop
+integration; your words, transcripts and models stay.
 
-## Quick start
+## Install from source (KDE Plasma 6 on Wayland)
 
-Sayline is tested on **Fedora KDE Plasma 6 / Wayland**. Other distributions can
-work with Plasma 6 / KWin on Wayland when they provide Qt 6.7 or newer and the
-dependencies below. Their installation paths have not been verified yet.
-
-### Fedora KDE (tested)
+Tested on Fedora KDE. Install the build tools and Qt 6.7 or newer, for example on Fedora:
 
 ```sh
 sudo dnf install gcc-c++ cmake qt6-qtbase-devel qt6-qtdeclarative-devel \
   qt6-qtmultimedia-devel qt6-qtwebsockets-devel ydotool wl-clipboard
 ```
 
-### Debian / Ubuntu KDE
+Debian and Ubuntu:
 
 ```sh
 sudo apt install build-essential cmake qt6-base-dev qt6-declarative-dev \
-  qt6-multimedia-dev qt6-websockets-dev qdbus-qt6 plasma-workspace \
-  ydotool wl-clipboard
+  qt6-multimedia-dev qt6-websockets-dev qdbus-qt6 plasma-workspace ydotool wl-clipboard
 ```
 
-Your package sources must provide **Qt 6.7 or newer**. If they provide an older
-Qt version, this source will not build without a newer Qt installation.
-
-### Arch Linux KDE
+Arch:
 
 ```sh
 sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative \
   qt6-multimedia qt6-websockets qt6-tools plasma-workspace ydotool wl-clipboard
 ```
 
-### Install speech recognition and run
-
-Install NVIDIA's NeMo-Speech.cpp runtime and fetch the model Sayline uses:
+Then, in the Sayline folder:
 
 ```sh
 curl -fsSL https://github.com/NVIDIA/NeMo-Speech.cpp/raw/main/scripts/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 nemo-speech pull nemotron-en
-```
-
-Fetch the language model that formats the text (145 MB). Without it, Sayline
-still works and keeps the recognizer's own punctuation:
-
-```sh
 ./scripts/fetch-model.sh
-```
-
-From the Sayline repository, build and install the KDE shortcut:
-
-```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j2
 ./scripts/install-kde.sh
 ```
 
-The installer configures Sayline under `~/.local`. Press **Ctrl+Space** to
-start or stop dictation. It starts and manages its own speech process on port
-`18080`; keep that port free and do not start a separate `nemo-speech serve`.
-The installer requires an active Plasma session, D-Bus, systemd user services,
-`qdbus`, and `kwriteconfig6`. It does not require `sudo`.
+The installer sets up Sayline under `~/.local` and the Ctrl+Space shortcut. It needs a
+running Plasma session and does not need `sudo`. `ydotool` is optional; without it the
+text is copied and you press Ctrl+V yourself. Do not run Sayline as root.
 
-For automatic pasting (optional), configure and start `ydotoold` for your
-distribution and ensure it can access `/dev/uinput`. Do not run Sayline as root.
+## Using it
 
-## Testing on another KDE distribution
+1. Press **Ctrl+Space**. The notch appears and says "Listening".
+2. Speak. The text appears in the notch as you go.
+3. Press **Ctrl+Space** again, or the stop button. The notch shows
+   "Pasted" (KDE) or "Copied, press Ctrl+V" and then closes.
 
-Confirm that the session is Plasma 6 on Wayland and that the installed Qt is
-6.7 or newer. Install the packages above using your distribution's package
-manager, then build and run the visual preview:
+Sayline never types while you speak; the text goes in once, at the end. To copy only, run
+`sayline --paste never`. `sayline --paste auto` turns pasting back on.
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j2
-./scripts/preview.sh
-```
+## Teaching it your words
 
-The preview plays every case of the notch in turn; it does not test the microphone,
-speech model, shortcut, or text insertion. To exercise those, install the
-NeMo-Speech.cpp runtime and model, configure `ydotoold` (optional), then run
-`./scripts/install-kde.sh` in the Plasma session. Try dictating into a text
-editor and verify that **Ctrl+Space** opens and closes the notch, live text
-appears in it, and the text is pasted once when you stop. Please report the distro and
-version, Plasma and Qt versions, and any installer or runtime error when sharing
-test results.
+Sayline spells names and terms the way you write them only if it knows them. For example,
+"Sayline" is not a word that most speech models know.
 
-## Windows and macOS
+1. Click the **pencil** in the notch, or run `sayline --words`. The window "Sayline words" opens.
+2. Type a word and click **Add**.
+3. For a word it hears wrongly, also fill in **Heard as**. For example, word `Sayline`,
+   heard as `saline`: whenever it hears "saline", it writes "Sayline". "Heard as" can have up to four words.
+4. Click a word to change it, or use the remove button on its row. **Undo** brings back the last one removed.
 
-Windows and macOS are **not supported**. Sayline currently depends on Linux
-Wayland, KWin scripting, D-Bus, `ydotool`, and Linux-specific process handling.
-Porting would require replacing those integrations; installing Qt and building
-the current source is not sufficient. A future port would also need Qt 6.7+,
-CMake 3.28+, and a C++20 compiler, plus platform-specific equivalents for the
-desktop integration and input injection.
+Dictation keeps going while this window is open. If the window is still in front when
+you stop, the text is only copied, so your words never end up in the list.
 
-## Speech recognition credits
+The list is saved in `~/.config/sayline/words.txt`, one entry per line. You can also edit
+that file by hand; lines starting with `#` are comments. Sayline uses the first 200
+entries, of up to 64 bytes each, and reads the file again at the start of every dictation.
+
+## Other systems
+
+- **GNOME, X11 and other Linux desktops.** The AppImage runs there too. Sayline cannot
+  paste on these desktops, so the text is copied and the notch says "Copied, press
+  Ctrl+V". `--install` sets a GNOME shortcut, Ctrl+Space if it is free. On other desktops,
+  bind a key to the `--toggle` command that `--install` prints, in your keyboard settings.
+- **Windows and macOS: experimental.** CI builds a Windows `.zip` and a macOS `.dmg` from each
+  change. They are unsigned, and nobody has run them on a real machine yet. Ctrl+Space works on
+  Windows and Option+Space on macOS. You also need `nemo-speech` installed. On macOS, pasting
+  needs Sayline to be allowed under Accessibility; otherwise the text is copied.
+
+## Troubleshooting
+
+- **Run `--check`** (AppImage) first. It says what is missing and what to do.
+- **Nothing is pasted (KDE).** Check that `ydotool` is installed and its daemon is running,
+  or accept copy-only with `sayline --paste never`.
+- **"Missing wl-copy"** (source build on Wayland without XWayland). Install `wl-clipboard`.
+- **"nemo-speech not found"**. Install it again with the command in "Install from source".
+- **"Port 18080 is in use"**. Something else is using the speech port. Stop that
+  `nemo-speech serve`; Sayline starts its own.
+- **"KWin integration did not connect"** (KDE). Check that KWin scripting is enabled, run
+  `--install` or `scripts/install-kde.sh` again, and read the log.
+- **Ctrl+Space does nothing.** Another program may own the key. On KDE, assign another key
+  to "Sayline: toggle dictation" in System Settings, KWin.
+- **Logs.** On Linux, `~/.local/state/sayline/sayline.log` has the events, without your words.
+  Transcripts are kept for 24 hours in the same folder.
+
+## Credits
 
 The recognition engine and `nemotron-en` model come from NVIDIA's
-[NeMo-Speech.cpp project](https://github.com/NVIDIA/NeMo-Speech.cpp); Sayline
-provides the KDE interface and integration. Check NVIDIA's project for its
-runtime license, notices, and model terms.
+[NeMo-Speech.cpp project](https://github.com/NVIDIA/NeMo-Speech.cpp); check that project
+for its runtime licence and model terms.
 
 Formatting uses [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT) with
 [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M) (Apache 2.0).
