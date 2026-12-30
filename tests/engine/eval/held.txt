@@ -34,3 +34,9 @@ Our users are happy with the accuracy. Some of them want better punctuation.
 Should we release it today or wait until next week? I prefer to wait.
 The program listens, writes the words and copies them to the clipboard.
 It is not perfect yet, but it is already much better than typing.
+I asked my neighbours about it. Three of them had seen the same thing.
+One day I will clean the garage. Not today.
+The script copies one file to two folders.
+We had lunch at one. Two colleagues joined us later.
+Second thoughts are normal. Take your time.
+One thing I like is the speed. Another is the small size.

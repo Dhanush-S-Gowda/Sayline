@@ -167,6 +167,8 @@ GapSearch::GapSearch(Lm &lm) : m_lm(lm) {
         if (!isGapText(s)) continue;
         // Never indent: models like "\n  1.", dictation does not.
         if (s.find("\n ") != std::string::npos || s.find("\n\t") != std::string::npos) continue;
+        // Nor brackets: nobody dictates them, and the model puts them round whole sentences.
+        if (s.find_first_of("()[]{}") != std::string::npos) continue;
         m_vocab.push_back(i);
         m_leadSpace.push_back(s[0] == ' ' || s[0] == '\t');
     }
@@ -203,6 +205,8 @@ std::vector<GapResult> GapSearch::search(int slot, const std::string &rawPrefix,
                 const bool spaced = e.text[0] == ' ';
                 if (texts[i].empty() && glued && !spaced) continue;      // two words would merge
                 if (spaced && endsWith(joined, "\n")) continue;          // would be indented
+                // A hyphen only after a short word ("to-do"): "real time-gave" is no compound.
+                if (texts[i] == "-" && !spaced && prefix.size() - (prefix.find_last_of(" \n") + 1) > 3) continue;
                 if (e.text == numbered && !lineStart) continue;          // "I have 1. Question"
                 if (e.text == numbered && o.numbers == SearchOptions::AfterPunctuation && !afterPunctuation(joined)) continue;
                 const double s = gapLp[i] + next[size_t(e.first)];
@@ -300,11 +304,17 @@ std::vector<GapResult> GapSearch::search(int slot, const std::string &rawPrefix,
         double sum = 0;
         for (double v : options[k]) sum += std::exp(v - top);
         const bool spaced = pairs[k].ending[0] == ' ';
-        const double bonus = pairs[k].gap.find_first_of(".!?") == std::string::npos ? 0 : o.sentenceBonus;
         results.push_back({pairs[k].gap + (spaced ? " " : ""), spaced ? pairs[k].ending.substr(1) : pairs[k].ending,
-                           top + std::log(sum) + bonus});
+                           top + std::log(sum)});
     }
     std::stable_sort(results.begin(), results.end(), [](const GapResult &a, const GapResult &b) { return a.logprob > b.logprob; });
+    static const std::set<std::string> joining{"and", "but", "or", "so", "because", "which", "although", "though", "while", "like"};
+    if (!joining.count(lower(words.substr(0, words.find(' '))))) {
+        const auto ending = std::find_if(results.begin(), results.end(), [&](const GapResult &r) {
+            return r.gap.find_first_of(".!?") != std::string::npos && r.logprob + o.sentenceBonus > results[0].logprob;
+        });
+        if (results[0].gap.find_first_of(".!?") == std::string::npos && ending != results.end()) std::rotate(results.begin(), ending, ending + 1);
+    }
     return results;
 }
 }  // namespace sayline

@@ -16,7 +16,9 @@ struct GapResult { std::string gap, words; double logprob; };
 struct SearchOptions {
     int depth = 2, beam = 8, rescore = 4;
     double margin = 8.0;
-    // Added to a gap that ends a sentence: the small model prefers a comma too often.
+    // Added to a gap that ends a sentence: the small model often puts a comma,
+    // or nothing, there. Not before "and", "so" and the like, or long spoken
+    // sentences get chopped up.
     double sentenceBonus = 0.5;
     // Where "two" may become "2.": anywhere a line starts, or only after punctuation
     // ("meeting is at two" is no list), or not at all.
@@ -37,7 +39,7 @@ void capitalize(std::string &word);
 class GapSearch {
 public:
     explicit GapSearch(Lm &lm);
-    // Best first; never empty. `logprob` includes the sentence bonus.
+    // Best first; never empty.
     std::vector<GapResult> search(int slot, const std::string &prefix, const std::string &words, const SearchOptions &options);
     const Tokens &gapTokens() const { return m_vocab; }
     std::set<std::string> keepCase;  // words whose capitals are never changed

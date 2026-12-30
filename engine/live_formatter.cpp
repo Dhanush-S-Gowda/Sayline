@@ -46,6 +46,30 @@ bool startsSentence(std::string s) {
     s = strip(s.substr(0, end + 1), closers, false);
     return !s.empty() && (s.back() == '.' || s.back() == '?' || s.back() == '!');
 }
+// Words that only have a capital because they start a sentence; names are not among them.
+bool opener(const std::string &w) {
+    static const std::vector<std::string> words{"a", "also", "and", "as", "at", "because", "but", "for", "he", "however",
+        "if", "in", "it", "now", "on", "or", "she", "so", "that", "the", "then", "there", "therefore", "these", "they",
+        "this", "those", "thus", "we", "what", "when", "which", "you"};
+    return std::find(words.begin(), words.end(), w) != words.end();
+}
+// The last line of the text is a list item.
+bool inListItem(const std::string &s) {
+    const size_t line = s.find_last_of('\n') + 1;  // 0 without one
+    size_t i = line;
+    while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
+    return i > line && i < s.size() && s[i] == '.';
+}
+// Words that open a sentence which no longer belongs to a list item. 2: they
+// do so even where no sentence has ended.
+int closesList(const std::vector<std::string> &words, size_t i) {
+    static const std::vector<std::string> phrases{"these are", "those are", "now", "there are a couple", "overall", "therefore this",
+                                                  "in the next paragraph", "in summary", "in conclusion"};
+    const auto next = lower(joinWords(words, i, i + 4)) + " ";
+    const auto opens = [&](const std::string &p) { return next.rfind(p + " ", 0) == 0; };
+    if (opens("so finally")) return 2;
+    return std::any_of(phrases.begin(), phrases.end(), opens) ? 1 : 0;
+}
 bool loneI(const std::string &w) {  // i, i'm, i'll ... as heard
     return w == "i" || w.rfind("i'", 0) == 0 || w.rfind("i’", 0) == 0;
 }
@@ -189,7 +213,7 @@ bool LiveFormatter::step() {
         for (const auto &w : pending) {
             const auto it = std::lower_bound(starts.begin(), starts.end(), std::pair<size_t, size_t>{pos, 0});
             const Dist *dist = it != starts.end() && it->first == pos ? c.distAfter(int(it->second)) : nullptr;
-            if (!dist) { uncertain = true; break; }
+            if (!dist || (inListItem(m_text) && closesList(m_words, m_done.size()) == 2)) { uncertain = true; break; }
             float mark = -1e30f;
             for (int id : m_punctuation) mark = std::max(mark, (*dist)[size_t(id)]);
             if ((*dist)[size_t(c.ids[it->second])] - mark < tau) { uncertain = true; break; }
@@ -212,8 +236,20 @@ bool LiveFormatter::step() {
             : ("\n" + m_text).find("\n" + std::to_string(number - 1) + ".") != std::string::npos ? SearchOptions::Anywhere
             : SearchOptions::Never;
     }
-    const auto r = m_search->search(0, window(), joinWords(right), o)[0];
-    const auto shown = splitWords(r.words);
+    const auto found = m_search->search(0, window(), joinWords(right), o);
+    auto r = found[0];
+    auto shown = splitWords(r.words);
+    // A capital inside a sentence ("on the Now there are"): end the sentence
+    // there if the model nearly agrees, else keep the word as it was.
+    const auto ends = [](const std::string &gap) { return gap.find_first_of(".!?") != std::string::npos; };
+    if (upper(shown[0][0]) && opener(right[0]) && !startsSentence(m_text + r.gap)
+        && r.gap.find_first_of(":\"") == std::string::npos) {
+        const auto other = std::find_if(found.begin(), found.end(), [&](const GapResult &g) {
+            return ends(g.gap) && g.logprob > r.logprob - 1.0;
+        });
+        if (other != found.end()) { r = *other; shown = splitWords(r.words); }
+        else shown[0] = right[0];
+    }
     auto gap = r.gap;
     if (m_text.empty()) gap.erase(0, std::min(gap.find_first_not_of(" \n\t"), gap.size()));
     const int k = lower(shown[0]) != lower(right[0]) ? listNumberWords(right) : 0;
@@ -227,7 +263,17 @@ bool LiveFormatter::step() {
         if (right.size() > size_t(k)) commit(" ", right[size_t(k)]);
     // transcriptWords has lowered the recogniser's sentence starts, so a capital
     // that is left was meant ("K", "Python"): the search only chose the gap.
-    } else commit(gap, upper(right[0][0]) ? right[0] : shown[0], right[0]);
+    } else {
+        // A blank line before the sentence that leaves a list.
+        const int closing = inListItem(m_text) ? closesList(m_words, i) : 0;
+        if (closing && (ends(gap) || closing == 2)) {
+            if (!ends(gap)) gap = ". ";
+            const size_t at = std::min(gap.find_first_of(" \n"), gap.size());
+            const size_t to = std::min(gap.find_first_not_of(" \n", at), gap.size());
+            gap.replace(at, to - at, "\n\n");
+        }
+        commit(gap, upper(right[0][0]) ? right[0] : shown[0], right[0]);
+    }
     return true;
 }
 std::string LiveFormatter::finish() {

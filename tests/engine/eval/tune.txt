@@ -34,3 +34,9 @@ We tested it with a few users. Their feedback was mostly positive.
 Would it be possible to add a dark theme? Several people have asked for it.
 The model reads the last few words, scores each mark and picks the most likely one.
 I am not sure that this is the right approach, but it is worth a try.
+I showed the draft to the team. Two of them had comments.
+One more thing before you go. The key is under the mat.
+We moved from one server to two, and the errors stopped.
+Three people called today. One of them wants a refund.
+The meeting is at two. Bring your laptop.
+First of all, thank you for coming. It means a lot.

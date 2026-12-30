@@ -643,6 +643,24 @@ static void numbers(const std::string &model) {
     CHECK_MSG(out.find("Sayline") != std::string::npos, out);
 }
 
+// The sentence that leaves a list starts a paragraph; no capital inside a sentence.
+static void listEnd(const std::string &model) {
+    LiveFormatter f(model, {}, cores(2));
+    const std::string list = "we need to do the following one update the documentation two test the installer on a clean machine ";
+    for (const char *closing : {"these are all the things we have to do", "overall it should not take long",
+                                "so finally we can ship it"}) {
+        const auto text = list + closing;
+        for (const auto &out : {whole(f, text), wordByWord(f, text)}) {
+            CHECK_WORDS(text, out);
+            const auto at = out.find("\n\n", out.find("2."));
+            CHECK_MSG(at != std::string::npos, out);
+        }
+    }
+    const auto text = std::string("this makes it possible for us to format the text on the now there are a couple of disadvantages");
+    for (const auto &out : {whole(f, text), wordByWord(f, text)})
+        CHECK_MSG(out.find("the Now") == std::string::npos, out);
+}
+
 static void quality(const std::string &model) {
     struct Case { const char *in; Words want; };
     const std::vector<Case> cases{
@@ -683,7 +701,7 @@ static void quality(const std::string &model) {
 int main(int argc, char **argv) {
     const std::map<std::string, void (*)(const std::string &)> suites{
         {"invariant", invariant}, {"incremental", incremental}, {"revisions", revisions}, {"edges", edges},
-        {"sessions", sessions}, {"corrected", corrected}, {"numbers", numbers}, {"determinism", determinism}, {"long", longText}, {"listed", listed}, {"quality", quality}, {"commands", commands}, {"fulllist", fullList},
+        {"sessions", sessions}, {"corrected", corrected}, {"numbers", numbers}, {"listend", listEnd}, {"determinism", determinism}, {"long", longText}, {"listed", listed}, {"quality", quality}, {"commands", commands}, {"fulllist", fullList},
         {"random", randomWords}, {"heardlisted", heardListed}, {"unused", unusedEntries}, {"listitems", listItems}, {"listformat", listFormat}};
     const auto it = argc == 2 ? suites.find(argv[1]) : suites.end();
     if (it == suites.end()) { std::cerr << "usage: engine_model_test SUITE" << std::endl; return 2; }
