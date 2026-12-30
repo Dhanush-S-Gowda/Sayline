@@ -4,6 +4,7 @@ var owner = "@DBUS_OWNER@";
 var token = "@BRIDGE_TOKEN@";
 var appPid = Number("@APP_PID@");
 var watched = {};
+var places = {};  // where each notch surface belongs
 var lastUsed = null;  // the window in use before the notch
 var givingBack = false;
 var reported = null;  // the window id the app has
@@ -39,6 +40,15 @@ function findWindow(id) {
         if (String(windows[i].internalId) === id) return windows[i];
     return null;
 }
+// KWin 6.8 may centre a new surface after it was placed here: put it back,
+// but only at first, so that a lost monitor can move it, and never without end.
+function keepPlace(window) {
+    var place = places[String(window.internalId)], geometry = window.frameGeometry;
+    if (!place || !isOverlay(window) || place.tries <= 0 || Date.now() > place.until) return;
+    if (Math.round(geometry.x) === place.x && Math.round(geometry.y) === place.y) return;
+    --place.tries;
+    window.frameGeometry = {x: place.x, y: place.y, width: geometry.width, height: geometry.height};
+}
 function placeOverlay(window, targetId) {
     // The surface can disappear while this asynchronous D-Bus call is pending,
     // or turn out to be the words window.
@@ -48,13 +58,10 @@ function placeOverlay(window, targetId) {
     if (!target || isOverlay(target)) target = window;
     // WorkArea spans ALL outputs; MaximizeArea is output-local and excludes panels.
     var area = workspace.clientArea(KWin.MaximizeArea, target);
-    var geometry = window.frameGeometry;
-    window.frameGeometry = {
-        x: Math.round(area.x + (area.width - geometry.width) / 2),
-        y: Math.round(area.y),
-        width: geometry.width,
-        height: geometry.height
-    };
+    var id = String(window.internalId), geometry = window.frameGeometry;
+    places[id] = {x: Math.round(area.x + (area.width - geometry.width) / 2), y: Math.round(area.y),
+                  tries: 5, until: Date.now() + 3000};
+    keepPlace(window);
     event("overlay_placed", JSON.stringify({target: String(target.internalId),
           area: {x: area.x, y: area.y, width: area.width, height: area.height},
           x: window.frameGeometry.x, y: window.frameGeometry.y}));
@@ -78,6 +85,7 @@ function configureOverlay(window) {
             if (window.keepAboveChanged) window.keepAboveChanged.connect(function() {
                 if (!window.keepAbove && isOverlay(window)) window.keepAbove = true;
             });
+            if (window.frameGeometryChanged) window.frameGeometryChanged.connect(function() { keepPlace(window); });
             if (window.captionChanged) window.captionChanged.connect(function() {
                 if (isWords(window)) release(window);
             });

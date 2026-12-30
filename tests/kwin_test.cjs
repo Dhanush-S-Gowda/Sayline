@@ -70,6 +70,16 @@ assert.equal(calls.filter(call => call[3] === 'PlacementTarget').length, 1);
 capturedTarget = 'other';
 at(open(surface('second')), (1920 - 700) / 2, 0, 'a new surface can target another output');
 
+// KWin 6.8 may centre the surface after it was placed: it goes back, but not for ever.
+const centred = surface('centred');
+centred.frameGeometryChanged = signal();
+open(centred);
+for (let i = 1; i <= 5; ++i) {  // the first placement was one of five tries
+    centred.frameGeometry = {x: 610, y: 196, width: 700, height: 600};
+    centred.frameGeometryChanged.emit();
+    at(centred, 610, i < 5 ? 0 : 196, `put back, time ${i}`);
+}
+
 editorWindow.area = {x: -2560, y: -200, width: 1600, height: 900};
 capturedTarget = 'editor';
 at(open(surface('negative')), -2560 + (1600 - 700) / 2, -200, 'negative origins');
