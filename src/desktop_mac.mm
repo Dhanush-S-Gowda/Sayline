@@ -1,5 +1,6 @@
 #include "desktop.h"
 #include "runtime.h"
+#include <QGuiApplication>
 #include <QProcess>
 #include <QQuickWindow>
 #include <QSocketNotifier>
@@ -62,6 +63,7 @@ bool globalShortcut(QObject *, std::function<void()> toggle) {
 void platformNotch(QQuickWindow *window) {
     window->setFlags(window->flags() | Qt::Tool);
     window->setProperty("_q_macAlwaysShowToolWindow", true);
+    if (QGuiApplication::platformName() != "cocoa") return;  // offscreen: no NSView
     NSView *view = (__bridge NSView *)reinterpret_cast<void *>(window->winId());
     NSWindow *panel = view.window;
     panel.styleMask |= NSWindowStyleMaskNonactivatingPanel;
