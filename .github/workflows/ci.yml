@@ -39,6 +39,12 @@ jobs:
           cmake ninja-build gcc gcc-c++ ccache curl tar gzip zstd findutils diffutils nodejs
           qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebsockets-devel qt6-qtmultimedia-devel
           qt6-qtsvg dejavu-sans-fonts libX11-devel libXext-devel
+      - name: Correct file dates in the future
+        # Ninja configures without end when a package brings such a file.
+        run: |
+          date
+          find /usr/lib /usr/lib64 /usr/share /usr/include -newermt "$(date '+%F %T')" -type f -print -exec touch {} + > future.log
+          echo "::notice title=Files dated in the future::$(wc -l < future.log), first: $(head -n 1 future.log)"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -123,6 +129,12 @@ jobs:
           cmake ninja-build gcc gcc-c++ ccache curl tar gzip zstd findutils diffutils nodejs libasan libubsan
           qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtwebsockets-devel qt6-qtmultimedia-devel
           qt6-qtsvg dejavu-sans-fonts libX11-devel libXext-devel
+      - name: Correct file dates in the future
+        # Ninja configures without end when a package brings such a file.
+        run: |
+          date
+          find /usr/lib /usr/lib64 /usr/share /usr/include -newermt "$(date '+%F %T')" -type f -print -exec touch {} + > future.log
+          echo "::notice title=Files dated in the future::$(wc -l < future.log), first: $(head -n 1 future.log)"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -233,7 +245,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Build
-        run: bash packaging/appimage/build.sh
+        run: bash packaging/appimage/build.sh 2>&1 | tee build.log
+      - name: Show the errors
+        if: failure()
+        run: bash .github/scripts/annotate-failure.sh build.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sayline-AppImage
