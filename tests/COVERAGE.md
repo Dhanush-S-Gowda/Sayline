@@ -211,11 +211,20 @@ P = policy_test.cjs, L = wordlist_test.cpp, A = audio_test.cpp. **Not automated*
 | Corrections always applied, with or without the model | M corrected; U corrections |
 | Listed words keep the list's capitals | M listed, heardlisted |
 | A listed heard word is never replaced by another | M heardlisted, fulllist |
+| Spoken number as list marker only where allowed (item 1 after punctuation, item n after n-1) | M numbers, listitems |
+| Closing sentence after a list starts a paragraph; no capital inside a sentence | M listend (listEnd) |
+| Corrections' lowercase right side is never matched by sound | U corrections (the lowercase side is no listed word) |
+| Split name ("say line") joined without the model | M numbers |
 | 200 entries of 64 bytes, file order | U wordLimits, hashes; M unused |
 | Comments, blanks, duplicates do not count; ignored count | U wordLimits |
 | words.limit logged, without the words | C theWordListIsLimitedAndOnlyCountsAreLogged, aListWithinTheLimitsIsNotReported |
 | Result independent of update splitting (no loss/repeat) | M incremental, random, determinism |
 | Ownership while building | not a behaviour |
+
+## Startup
+| Statement | Tests |
+|---|---|
+| `--quit`, `--help` work without a display | ctest no-display (tests/CMakeLists.txt) |
 
 ## AppImage (packaging/appimage/)
 | Statement | Tests |

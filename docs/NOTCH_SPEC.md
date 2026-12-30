@@ -270,6 +270,19 @@ notch, the clipboard and the paste. Everything else is the same.
 - A list item is written `1. Text`: one space after the marker, and the first letter
   of the item is a capital unless a listed word says otherwise.
 - A heard word that is itself listed is never replaced by another listed word.
+- A correction's written side with no capital or digit is ordinary text, not a name. It is
+  used only for that exact correction and is never matched by sound.
+- A listed name heard as pieces ("say line", "pipe wire") is joined without the model, when
+  the letters match the name and the heard form has at least six letters.
+- A spoken number becomes a list marker only where it can: item 1 only after punctuation;
+  item n only when item n-1 is already in the text; otherwise never.
+- A closing sentence after the last list item starts a new paragraph (a blank line). The
+  phrases that open it are "these are", "those are", "now", "there are a couple", "overall",
+  "therefore this", "in the next paragraph", "in summary" and "in conclusion"; they need a
+  sentence end before them. "so finally" needs no sentence end.
+- A capital that the model puts on one of about 35 common opening words (such as "the",
+  "and", "so", "now") in the middle of a sentence is removed, unless a sentence end fits
+  nearly as well.
 - At most 200 listed words (`kMaxListed`) of 64 bytes each (`kMaxListedBytes`) are
   used, in file order. Comments, blanks and duplicates do not count. The rest is
   counted by `parseWordList(text, &ignored)` and logged as `words.limit`, without the words.

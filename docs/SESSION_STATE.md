@@ -10,6 +10,7 @@ version=0.5.0 (CMakeLists.txt). Previous release: 0.4.0. Root CMake minimum: 3.2
 - Other desktops (src/desktop_linux.cpp, src/desktop_x11.cpp): off KDE Plasma 6 Wayland there is no KWin bridge, no ydotool and no paste. The text is copied, "Copied, press Ctrl+V". Ctrl+Space through X11 or the GlobalShortcuts portal; on GNOME `--install` sets a shortcut.
 - Windows and macOS (src/desktop_windows.cpp, src/desktop_mac.mm, CI job `desktop`): Ctrl+Space and Option+Space, built and packed by CI, unsigned. Not run on a real machine: experimental.
 - AppImage (packaging/appimage/): `--setup`, `--check`, `--install`, `--uninstall`, `--fetch-model`; glibc 2.35 or newer.
+- `--quit` and `--help` work without a display: src/main.cpp sets QT_QPA_PLATFORM=offscreen for them (ctest `no-display`).
 - Paste is set in settings.ini `[output] paste`, or `sayline --paste auto|never`.
 - Finishing waits at most 10 s for a short word still on its way (was 4 s).
 - Fallbacks: no model or a failing model => the recogniser's text, with corrections applied. A failure during dictation copies the heard words without paste keys (see AGENT_CONTEXT.md "failure during dictation").
