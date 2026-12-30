@@ -26,7 +26,10 @@ export LD_LIBRARY_PATH="$qt/lib"  # for moc and friends, in this container only
 /work/cmake/bin/cmake -S /src -B /work/cmake-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER=gcc-12 -DCMAKE_CXX_COMPILER=g++-12 -DCMAKE_PREFIX_PATH="$qt" \
     -DBUILD_TESTING=OFF -DSAYLINE_PORTABLE_CPU=ON -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
-    -DFETCHCONTENT_SOURCE_DIR_LLAMA=/work/llama -DFETCHCONTENT_SOURCE_DIR_FLITE=/work/flite
+    -DFETCHCONTENT_SOURCE_DIR_LLAMA=/work/llama -DFETCHCONTENT_SOURCE_DIR_FLITE=/work/flite 2>&1 | tee /work/configure.log
+# CMake only warns, and builds without the shortcut and click-through on X11.
+! grep -q 'libX11 and libXext headers not found' /work/configure.log \
+    || { echo "libx11-dev or libxext-dev is missing in Containerfile" >&2; exit 1; }
 /work/cmake/bin/cmake --build /work/cmake-build -j "$JOBS" --target sayline sayline-format
 unset LD_LIBRARY_PATH
 

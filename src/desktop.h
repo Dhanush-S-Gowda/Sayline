@@ -3,13 +3,6 @@
 #include <QString>
 #include <functional>
 
-#ifdef Q_OS_LINUX
-#include <QDBusContext>
-using BusContext = QDBusContext;
-#else
-struct BusContext { bool calledFromDBus() const { return false; } };
-#endif
-
 class QObject;
 class QProcess;
 class QQuickWindow;

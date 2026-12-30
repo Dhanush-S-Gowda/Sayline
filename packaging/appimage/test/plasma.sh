@@ -12,8 +12,10 @@ cp /dist/app.AppImage "$HOME/My Apps/Sayline test.AppImage"; chmod +x "$HOME/My 
 cp /t/nemo-speech "$HOME/.local/bin/"; cp /t/ydotool /t/wl-copy /t/wl-paste /t/systemctl "$HOME/fakes/"
 chmod +x "$HOME/.local/bin/"* "$HOME/fakes/"*
 export PATH="$HOME/fakes:/usr/local/bin:/usr/bin:/bin"
+# KWin 6.8 has no software compositing: it needs the container to get a render node.
+if [ -e /dev/dri/renderD128 ]; then compose=O2; else compose=Q; fi
 export WAYLAND_DISPLAY=nested-0 QT_QPA_PLATFORM=wayland XDG_CURRENT_DESKTOP=KDE XDG_SESSION_TYPE=wayland \
-    KDE_SESSION_VERSION=${PLASMA:-6} KWIN_COMPOSE=Q QT_QUICK_BACKEND=software QT_FORCE_STDERR_LOGGING=1 \
+    KDE_SESSION_VERSION=${PLASMA:-6} KWIN_COMPOSE="$compose" QT_QUICK_BACKEND=software QT_FORCE_STDERR_LOGGING=1 \
     QT_LOGGING_RULES='kwin_scripting.debug=true;js.debug=true' USER_MARKER=kept \
     SAYLINE_LM=/models/model.gguf PULSE_SERVER=unix:/tmp/run/pulse/native
 exec timeout 400 dbus-run-session -- bash /t/session.sh

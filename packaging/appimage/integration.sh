@@ -236,6 +236,7 @@ UNIT
         gnome) install_gnome_shortcut "\"$self\"$mode --toggle" ;;
         other)
             say "Bind a key to this command in your desktop's keyboard settings:  \"$self\"$mode --toggle"
+            say "While it runs, Sayline also asks for Ctrl+Space itself, where the desktop allows that."
             ;;
     esac
     say ""

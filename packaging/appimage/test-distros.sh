@@ -4,6 +4,7 @@
 #   SAYLINE_TEST_MODEL  language model to mount read-only (default: the installed one)
 #   SAYLINE_TEST_LOGS   log folder (default dist/test-logs)
 #   SAYLINE_TEST_JOBS   distributions at once (default 2)
+#   SAYLINE_TEST_PLASMA 0 skips the KDE session (a large install)
 # Containers are named sayline-test-* and removed; pulled images are listed in
 # <logs>/pulled-images so that they can be removed.
 set -uo pipefail
@@ -40,9 +41,10 @@ as_user() { docker exec -u 1000:1000 "$container" "$@"; }
 start() {
     container="sayline-test-$1-$2"
     docker rm -f "$container" >/dev/null 2>&1
-    docker run -d --name "$container" --security-opt label=disable --cpus 4 --memory 4g -v "$appimage:/dist/app.AppImage:ro" \
+    docker run -d --name "$container" --ulimit core=0 --cap-add SYS_NICE --security-opt label=disable --cpus 4 --memory 4g "${device[@]}" -v "$appimage:/dist/app.AppImage:ro" \
         -v "$here/test:/t:ro" -v "$model:/models/model.gguf:ro" "$3" sleep 3600 >/dev/null \
-        && as_root 'mkdir -p /tmp/home && chown 1000:1000 /tmp/home'
+        && as_root 'mkdir -p /tmp/home && chown 1000:1000 /tmp/home' \
+        && as_root 'grep -q "^[^:]*:[^:]*:1000:" /etc/passwd || echo "tester:x:1000:1000::/tmp/home:/bin/sh" >> /etc/passwd'
 }
 drop() { docker rm -f "$container" >/dev/null 2>&1; }
 refresh() {
@@ -67,6 +69,8 @@ package_for() {  # the distribution's package with this library
         ubuntu-* | debian-*)
             case "$1" in
                 libGL.so.1) echo libgl1 ;; libEGL.so.1) echo libegl1 ;; libOpenGL.so.0) echo libopengl0 ;;
+                libGLX.so.0) echo libglx0 ;; libGLdispatch.so.0) echo libglvnd0 ;; libX11-xcb.so.1) echo libx11-xcb1 ;;
+                libxcb.so.1) echo libxcb1 ;; libxcb-*.so.*) lib=${1%.so.*}; echo "$lib${1##*.so.}" ;;
                 libfontconfig.so.1) echo libfontconfig1 ;; libfreetype.so.6) echo libfreetype6 ;;
                 libxkbcommon.so.0) echo libxkbcommon0 ;; libglib-2.0.so.0 | libgthread-2.0.so.0) echo libglib2.0-0 ;;
                 libdbus-1.so.3) echo libdbus-1-3 ;; libwayland-client.so.0) echo libwayland-client0 ;;
@@ -77,7 +81,7 @@ package_for() {  # the distribution's package with this library
             esac ;;
         arch)
             case "$1" in
-                libGL.so.1 | libEGL.so.1 | libOpenGL.so.0) echo libglvnd ;; libfontconfig.so.1) echo fontconfig ;;
+                libGL*.so.* | libEGL.so.1 | libOpenGL.so.0) echo libglvnd ;; libX11-xcb.so.1) echo libx11 ;; libxcb*) echo libxcb ;; libfontconfig.so.1) echo fontconfig ;;
                 libfreetype.so.6) echo freetype2 ;; libxkbcommon.so.0) echo libxkbcommon ;;
                 libglib-2.0.so.0 | libgthread-2.0.so.0) echo glib2 ;; libdbus-1.so.3) echo dbus ;;
                 libwayland-*) echo wayland ;; libpulse.so.0) echo libpulse ;; libz.so.1) echo zlib ;;
@@ -95,8 +99,10 @@ plasma_packages() {
     esac
 }
 
+device=()
 one() {
     distro="$1"
+    device=()
     local image plasma
     image="$(image_of "$distro")" || return 1
     plasma="$(plasma_of "$distro")"
@@ -134,8 +140,11 @@ one() {
         docker cp "$container:/tmp/shots/." "$logs/$distro-shots" >/dev/null 2>&1
     else echo "RESULT x11-packages FAIL $(tail -3 "$logs/$distro.x11.log" | tr '\n' ' ')"; fi
     drop
-    [[ $plasma == full ]] || return 0
+    [[ $plasma == full && ${SAYLINE_TEST_PLASMA:-1} == 1 ]] || return 0
 
+    # KWin needs the host's render node to composite at all.
+    device=()
+    [[ -e /dev/dri/renderD128 ]] && device=(--device /dev/dri/renderD128 --group-add "$(stat -c %g /dev/dri/renderD128)")
     start "$distro" plasma "$image" || { echo "RESULT container FAIL plasma"; return 1; }
     as_root "$(refresh "$distro")" >/dev/null 2>&1
     if install "$(plasma_packages)" > "$logs/$distro.packages.log" 2>&1; then
@@ -180,6 +189,10 @@ status=0
 for name in "${names[@]}"; do
     echo "== $name"
     grep '^RESULT ' "$logs/$name.log" | sed 's/^RESULT /  /'
+    if grep -qE 'Aborted|dumped core|Segmentation fault' "$logs/$name.log"; then
+        echo "  crash FAIL a program aborted, see $logs/$name.log"
+        status=1
+    fi
     if grep -qE '^RESULT .* FAIL' "$logs/$name.log" || ! grep -q '^RESULT ' "$logs/$name.log"; then status=1; fi
 done
 exit $status

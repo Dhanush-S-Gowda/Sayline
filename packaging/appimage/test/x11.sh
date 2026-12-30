@@ -19,8 +19,9 @@ cp /t/systemctl "$HOME/fakes/"; chmod +x "$HOME/fakes/"*
 export PATH="$HOME/fakes:/usr/local/bin:/usr/bin:/bin"
 
 Xvfb :99 -screen 0 1280x800x24 >"$HOME/xvfb.log" 2>&1 &
-printf 'load-module module-null-sink sink_name=fake\nload-module module-native-protocol-unix\nset-default-source fake.monitor\n' > /tmp/x11run/pulse.pa
+printf 'load-module module-null-sink sink_name=fake\nload-module module-native-protocol-unix\nload-module module-remap-source master=fake.monitor source_name=mic\nset-default-source mic\n' > /tmp/x11run/pulse.pa
 pulseaudio -n -F /tmp/x11run/pulse.pa --exit-idle-time=-1 --use-pid-file=false >"$HOME/pulse.log" 2>&1 &
+sleep 2
 for _ in $(seq 100); do [[ -S /tmp/.X11-unix/X99 ]] && break; sleep 0.1; done
 sleep 1
 shot() { import -window root "/tmp/shots/$1.png" 2>/dev/null; }
@@ -31,7 +32,7 @@ check_that smoke-x11 "[[ $code == 0 ]]" "exit 0 on the xcb platform" "exit $code
 "$a" --preview >"$HOME/preview.log" 2>&1 & preview=$!
 sleep 6; shot preview
 check_that preview "kill -0 $preview 2>/dev/null" "running, see the screenshot" "$(tail -3 "$HOME/preview.log" | tr '\n' ' ')"
-kill "$preview" 2>/dev/null; wait "$preview" 2>/dev/null
+pkill -f "usr/bin/sayline --preview"; kill "$preview" 2>/dev/null; wait "$preview" 2>/dev/null
 
 # ---- --setup with stubs: no real installer, engine or model download
 mkdir -p "$HOME/setup"
@@ -109,8 +110,8 @@ toggle=$(gsettings get "$media.custom-keybinding:$ours" command); toggle=${toggl
 log="$XDG_STATE_HOME/sayline/sayline.log"
 statuses() { grep '"state.change"' "$log" 2>/dev/null | grep -o '"status":"[^"]*"' | cut -d'"' -f4; }
 wait_for() { for _ in $(seq 150); do eval "$1" && return 0; sleep 0.2; done; return 1; }
-sh -c "$toggle" >"$HOME/toggle.log" 2>&1
-if wait_for 'statuses | grep -q Listening'; then result listening PASS "D-Bus activation, microphone"
+sh -c "$toggle" >"$HOME/toggle.log" 2>&1 &  # the first start stays running
+if wait_for 'statuses | grep -q Listening'; then result listening PASS "the shortcut command starts it, microphone"
 else result listening FAIL "$(statuses | tail -1) $(tail -3 "$HOME/toggle.log" | tr '\n' ' ')"; grep -E 'error|warning' "$log" | tail -5; fi
 sleep 3; shot listening
 sh -c "$toggle" >>"$HOME/toggle.log" 2>&1
@@ -122,9 +123,11 @@ printf 'CLIPBOARD %s\n' "$text"
 check_that clipboard "grep -qi 'hello world' <<< \"\$text\"" "formatted text readable by another program" "$text"
 leaks=$(grep -E '^(LD_LIBRARY_PATH|QT_PLUGIN_PATH|QML_IMPORT_PATH|QT_QPA_PLATFORM_PLUGIN_PATH|APPDIR|APPIMAGE|ARGV0|OWD)=' "$HOME/child-env.nemo-speech" | tr '\n' ' ')
 check_that child-env "[[ -z \"$leaks\" ]] && grep -q '^USER_MARKER=kept' \"$HOME/child-env.nemo-speech\"" "clean" "$leaks"
-"$a" --words >"$HOME/words.log" 2>&1; sleep 3; shot words
+"$a" --words >"$HOME/words.log" 2>&1 &
+sleep 6; shot words
 check_that words "grep -q . <<< \"\$(ls /tmp/shots/words.png)\"" "asked for the words window, see the screenshot" "$(tail -3 "$HOME/words.log")"
-"$a" --quit; sleep 1
+out=$(env -u DISPLAY -u WAYLAND_DISPLAY timeout 60 "$a" --quit 2>&1); code=$?; printf '%s\n' "$out"; sleep 1
+check_that quit-no-display "[[ $code == 0 ]]" "the running app is stopped without a display" "exit $code"
 "$a" --uninstall
 printf 'LOG\n'; grep -E 'error|warning' "$log" | tail -5
 true

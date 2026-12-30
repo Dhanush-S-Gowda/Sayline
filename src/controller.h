@@ -4,6 +4,9 @@
 #include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QAudioFormat>
+#ifdef Q_OS_LINUX
+#include <QDBusContext>
+#endif
 #include <QElapsedTimer>
 #include <QDateTime>
 #include <QNetworkAccessManager>
@@ -18,7 +21,13 @@
 #include "clipboardwriter.h"
 #include "formatterworker.h"
 
-class Controller : public QObject, protected BusContext {
+// moc must read the name QDBusContext here: an alias leaves calledFromDBus() false.
+#ifdef Q_OS_LINUX
+class Controller : public QObject, protected QDBusContext {
+#else
+struct NoBus { bool calledFromDBus() const { return false; } };
+class Controller : public QObject, protected NoBus {
+#endif
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.sayline.Sayline")
     Q_PROPERTY(QString stage READ stage NOTIFY changed)

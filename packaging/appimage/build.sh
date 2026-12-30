@@ -32,8 +32,11 @@ download_list | while read -r name url sha256; do
     fi
 done
 
+cpus="$(nproc)"
+if ((cpus > 4)); then cpus=4; fi  # Docker refuses more CPUs than there are
+
 docker build -t sayline-appimage-build -f "$here/Containerfile" "$here"
-docker run --rm --name sayline-test-build --security-opt label=disable --cpus 4 --memory 4g --user "$(id -u):$(id -g)" \
+docker run --rm --name sayline-test-build --ulimit core=0 --security-opt label=disable --cpus "$cpus" --memory 4g --user "$(id -u):$(id -g)" \
     -e HOME=/tmp -e JOBS="$jobs" \
     -v "$work/source:/src:ro" -v "$cache:/cache:ro" -v "$work/build:/work" -v "$root/dist:/out" \
     sayline-appimage-build bash /src/packaging/appimage/build-inside.sh

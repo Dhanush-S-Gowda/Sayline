@@ -1329,6 +1329,12 @@ private slots:
         c->ToggleOnWindow("other-monitor-window");
         QCOMPARE(c->PlacementTarget(), QString("other-monitor-window"));
     }
+    void dbusCallsAreRecognised() {
+#ifdef Q_OS_LINUX
+        // QtDBus finds the context by this name; without it every KWin report is rejected.
+        QVERIFY(c->qt_metacast("QDBusContext"));
+#endif
+    }
     void focusReportsOutsideDBusAreRejected() {
         c->acceptFocus("real-window", "firefox");
         c->Focus("forged", "evil", "guessed-token");

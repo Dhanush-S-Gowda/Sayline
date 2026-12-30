@@ -30,6 +30,9 @@ ready)
         if [ $code = 1 ] && printf '%s' "$out" | grep -q 'no display'; then result "no-display ${args:-(none)}" PASS "exit 1 with reason"
         else result "no-display ${args:-(none)}" FAIL "exit $code"; fi
     done
+    out=$(env -u DISPLAY -u WAYLAND_DISPLAY timeout 60 "$a" --quit 2>&1); code=$?; printf '%s\n' "$out"
+    # Without a session bus it may fail, but only with an ordinary exit code.
+    if [ $code -le 1 ]; then result quit-no-display PASS "exit $code, no abort"; else result quit-no-display FAIL "exit $code"; fi
     input='so hello there how are you doing today i wanted to ask whether the meeting is still on for tomorrow if it is please send me the agenda'
     if [ -f /models/model.gguf ]; then
         out=$(printf '%s\n' "$input" | "$a" --format /models/model.gguf --live 2>/tmp/fmt.err); code=$?

@@ -2,16 +2,16 @@
 result() { printf 'RESULT %s %s %s\n' "$1" "$2" "$3"; }
 a="$HOME/My Apps/Sayline test.AppImage"
 run() { "$a" --appimage-extract-and-run "$@"; }
-printf 'load-module module-null-sink sink_name=fake\nload-module module-native-protocol-unix\nset-default-source fake.monitor\n' > /tmp/run/pulse.pa
+printf 'load-module module-null-sink sink_name=fake\nload-module module-native-protocol-unix\nload-module module-remap-source master=fake.monitor source_name=mic\nset-default-source mic\n' > /tmp/run/pulse.pa
 pulseaudio -n -F /tmp/run/pulse.pa --exit-idle-time=-1 --use-pid-file=false >"$HOME/pulse.log" 2>&1 &
 env -u WAYLAND_DISPLAY -u QT_QPA_PLATFORM kwin_wayland --virtual --width 1280 --height 800 --no-lockscreen \
     -s nested-0 >"$HOME/kwin.log" 2>&1 &
-for i in $(seq 200); do
+for _ in $(seq 200); do
     [ -S /tmp/run/nested-0 ] && dbus-send --session --print-reply --dest=org.freedesktop.DBus / \
         org.freedesktop.DBus.NameHasOwner string:org.kde.KWin 2>/dev/null | grep -q true && break
     sleep 0.1
 done
-sleep 2
+sleep 40  # a KWin that has only just started does not see scripts added now
 # The bundled qdbus, so that the test needs no Qt tools of the distribution.
 (cd /tmp/run && "$a" --appimage-extract >/dev/null)
 qdbus() { /tmp/run/squashfs-root/usr/bin/qdbus "$@"; }
@@ -38,13 +38,15 @@ foot -e sleep 600 >"$HOME/foot.log" 2>&1 &
 sleep 3
 kwin_script() {  # run a KWin script; its print() output lands in kwin.log
     echo "$1" > /tmp/run/probe.js
-    local id; id=$(qdbus org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript /tmp/run/probe.js probe$RANDOM)
-    qdbus org.kde.KWin /Scripting/Script$id org.kde.kwin.Script.run >/dev/null; sleep 0.5
+    local id; id=$(qdbus org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript /tmp/run/probe.js sayline-probe)
+    qdbus org.kde.KWin /Scripting/Script"$id" org.kde.kwin.Script.run >/dev/null; sleep 0.5
+    # A script left loaded takes the number Sayline's next script would get.
+    qdbus org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript sayline-probe >/dev/null
 }
 log="$XDG_STATE_HOME/sayline/sayline.log"
 shortcut() { qdbus org.kde.kglobalaccel /component/kwin org.kde.kglobalaccel.Component.invokeShortcut SaylineToggle >/dev/null; }
 statuses() { grep '"state.change"' "$log" | grep -o '"status":"[^"]*"' | cut -d'"' -f4; }
-wait_for() { for i in $(seq 150); do eval "$1" && return 0; sleep 0.2; done; return 1; }
+wait_for() { for _ in $(seq 150); do eval "$1" && return 0; sleep 0.2; done; return 1; }
 session() {  # name, expected last status
     : > "$HOME/keys.log"; rm -f "$HOME/selection"; : > "$log" 2>/dev/null
     shortcut
@@ -54,7 +56,7 @@ session() {  # name, expected last status
     if [ -n "$3" ]; then
         kwin_script 'workspace.stackingOrder.forEach(function(w){ var g=w.frameGeometry; print("PROBE " + w.resourceClass + " " + Math.round(g.x) + " " + Math.round(g.y) + " " + Math.round(g.width) + " " + Math.round(g.height) + " " + w.keepAbove + " " + (workspace.activeWindow === w)); });'
         probe=$(grep -ai 'PROBE .*sayline' "$HOME/kwin.log" | tail -1 | sed 's/.*PROBE //')
-        read -r class x y w h above active <<< "$probe"
+        read -r _ x y w h above active <<< "$probe"
         if [ -n "$probe" ] && [ "$y" = 0 ] && [ $((x * 2 + w)) -ge 1278 ] && [ $((x * 2 + w)) -le 1282 ] && [ "$above" = true ] && [ "$active" = false ]; then
             result notch PASS "at x=$x y=$y ${w}x$h, keep above, not focused"
         else result notch FAIL "probe: $probe"; fi
@@ -63,6 +65,7 @@ session() {  # name, expected last status
     if wait_for 'statuses | grep -qE "^(Pasted|Copied, press Ctrl\+V)$"' && [ "$(statuses | grep -E '^(Pasted|Copied)' | tail -1)" = "$2" ]; then
         result "$1 end" PASS "$2"
     else result "$1 end" FAIL "$(statuses | tail -2 | tr '\n' ';')"; grep -E 'error|warning' "$log" | tail -5; fi
+    cp "$log" "$HOME/$1.session.log"
     printf 'CLIPBOARD %s\n' "$(cat "$HOME/selection" 2>/dev/null)"
     printf 'KEYS %s\n' "$(cat "$HOME/keys.log")"
 }
@@ -72,7 +75,6 @@ session paste Pasted notch
 if grep -qi 'hello world' "$HOME/selection" && grep -q '[.?]' "$HOME/selection" && grep -q '29:1 42:1 47:1' "$HOME/keys.log"; then
     result paste-content PASS "formatted text in clipboard, terminal paste keys"
 else result paste-content FAIL "$(cat "$HOME/selection") / $(cat "$HOME/keys.log")"; fi
-pid=$(pgrep -f 'usr/bin/sayline --background' | head -1)
 leaks=$(cat "$HOME"/child-env.* | grep -E '^(LD_LIBRARY_PATH|QT_PLUGIN_PATH|QML_IMPORT_PATH|QML2_IMPORT_PATH|QT_QPA_PLATFORM_PLUGIN_PATH|APPDIR|APPIMAGE|ARGV0|OWD)=' | sort -u | tr '\n' ' ')
 if [ -z "$leaks" ] && grep -q '^USER_MARKER=kept' "$HOME/child-env.nemo-speech"; then result child-env PASS "no AppImage or Qt variables; user's own kept"
 else result child-env FAIL "$leaks"; fi
@@ -82,7 +84,7 @@ if command -v ydotool >/dev/null; then result no-ydotool INFO "distribution ydot
 session no-ydotool 'Copied, press Ctrl+V'
 [ -s "$HOME/selection" ] && result no-ydotool-clipboard PASS "text copied" || result no-ydotool-clipboard FAIL "empty"
 out=$(run --check 2>&1); code=$?
-[ $code = 0 ] && printf '%s' "$out" | grep -q '^optional ydotool' && result check-no-ydotool PASS "exit 0, optional" || result check-no-ydotool FAIL "exit $code"
+[ $code = 0 ] && printf '%s' "$out" | grep -q '^optional *ydotool' && result check-no-ydotool PASS "exit 0, optional" || result check-no-ydotool FAIL "exit $code"
 quit
 mv /tmp/run/ydotool.off "$HOME/fakes/ydotool"
 out=$(run --paste never 2>&1); code=$?
@@ -96,7 +98,7 @@ else result paste-never-set FAIL "exit $code $out"; fi
 run --uninstall; code=$?
 files > /tmp/run/after
 # The app's own data, and what KWin and Qt write for themselves, stay.
-left=$(comm -13 /tmp/run/before /tmp/run/after | grep -vE '^\./\.local/state|^\./\.config(/sayline|/kwin|/kdeglobals|/kglobalshortcutsrc|/kwinrc|/kxkbrc|/kwinoutputconfig|/pulse|/fontconfig|/QtProject|/session|/plasma|/kde|/ktimezonedrc|/breezerc)' | tr '\n' ' ')
+left=$(comm -13 /tmp/run/before /tmp/run/after | grep -vE '^\./\.local/state|^\./\.local/share/kwalletd|^\./\.config(/sayline|/kwin|/kdeglobals|/kglobalshortcutsrc|/kwinrc|/kxkbrc|/kwinoutputconfig|/pulse|/fontconfig|/QtProject|/session|/plasma|/kde|/ktimezonedrc|/breezerc|/kwalletd)' | tr '\n' ' ')
 gone=$(comm -23 /tmp/run/before /tmp/run/after | tr '\n' ' ')
 if [ $code = 0 ] && [ -z "$left$gone" ]; then result uninstall PASS "nothing of the install left"
 else result uninstall FAIL "left: $left gone: $gone"; fi
