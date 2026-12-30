@@ -58,11 +58,11 @@ jobs:
       - name: Build
         run: |
           export CCACHE_DIR="$PWD/ccache" CCACHE_MAXSIZE=500M
+          # Seen in CI: files dated hours after this machine's clock. Ninja then never gets done.
+          touch now && find . -type f -newer now -exec touch {} + && rm now
           cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
-          # Why, if ninja finds its own build file out of date.
-          ninja -C build-ci -d explain -n build.ninja 2>&1 | grep -m 5 explain | sed 's/^/error? /' | tee explain.log || true
           cmake --build build-ci --parallel 2>&1 | tee build.log
       - name: Test
         run: |
@@ -70,7 +70,7 @@ jobs:
           ctest --test-dir build-ci --output-on-failure --no-tests=error --parallel "$(nproc)" 2>&1 | tee test.log
       - name: Show the errors
         if: failure()
-        run: bash .github/scripts/annotate-failure.sh explain.log build.log test.log
+        run: bash .github/scripts/annotate-failure.sh build.log test.log
 
   engine:
     name: Engine (${{ matrix.os }})
@@ -110,7 +110,7 @@ jobs:
           ctest --test-dir build-engine -C Release --output-on-failure --no-tests=error --parallel "$cores" 2>&1 | tee test.log
       - name: Show the errors
         if: failure()
-        run: bash .github/scripts/annotate-failure.sh explain.log build.log test.log
+        run: bash .github/scripts/annotate-failure.sh build.log test.log
 
   sanitizers:
     name: AddressSanitizer and UBSan (engine, controller)
@@ -145,13 +145,13 @@ jobs:
         run: |
           export CCACHE_DIR="$PWD/ccache" CCACHE_MAXSIZE=500M
           flags="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          # Seen in CI: files dated hours after this machine's clock. Ninja then never gets done.
+          touch now && find . -type f -newer now -exec touch {} + && rm now
           cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGGML_NATIVE=OFF \
             -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_EXE_LINKER_FLAGS="$flags" \
             -DSAYLINE_TEST_TIMEOUT=3600 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DFETCHCONTENT_SOURCE_DIR_LLAMA="$PWD/deps/llama" -DFETCHCONTENT_SOURCE_DIR_FLITE="$PWD/deps/flite"
-          # Why, if ninja finds its own build file out of date.
-          ninja -C build-asan -d explain -n build.ninja 2>&1 | grep -m 5 explain | sed 's/^/error? /' | tee explain.log || true
           cmake --build build-asan --parallel 2>&1 | tee build.log
       - name: Test
         env:
@@ -163,7 +163,7 @@ jobs:
           ctest --test-dir build-asan --output-on-failure --no-tests=error --parallel "$(nproc)" -L 'engine|controller' 2>&1 | tee test.log
       - name: Show the errors
         if: failure()
-        run: bash .github/scripts/annotate-failure.sh explain.log build.log test.log
+        run: bash .github/scripts/annotate-failure.sh build.log test.log
 
   desktop:
     name: App (${{ matrix.os }})
@@ -226,7 +226,7 @@ jobs:
           if-no-files-found: error
       - name: Show the errors
         if: failure()
-        run: bash .github/scripts/annotate-failure.sh explain.log build.log test.log
+        run: bash .github/scripts/annotate-failure.sh build.log test.log
 
   appimage:
     name: AppImage
