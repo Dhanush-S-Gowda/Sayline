@@ -1,10 +1,14 @@
 #pragma once
 // Corrects the user's own words where the recogniser misheard them.
 //
+// 0. A line "saline = Sayline" in the word list is a correction: whenever the
+//    left side is heard, the right side is written. No model is asked.
 // 1. Sound: spans of one to three heard words are compared with each listed
 //    word by pronunciation (Flite's lexicon and letter-to-sound rules).
 // 2. Meaning: the language model scores the sentence with the heard words and
-//    with the listed word, which must win by `margin` nats.
+//    with the listed word, which must win by `margin` nats, or `farMargin`
+//    when the sounds are further apart. Words that only split the name
+//    ("say line") need no model.
 // The model only chooses between the two; it never writes text.
 // Heard words that already are a listed word are never changed into another
 // one; at most they get its capitals.
@@ -24,6 +28,15 @@ constexpr size_t kMaxListed = 200, kMaxListedBytes = 64;
 std::vector<std::string> limitWords(const std::vector<std::string> &entries, int *ignored = nullptr);
 // The same for a file: one name per line, '#' starts a comment.
 std::vector<std::string> parseWordList(const std::string &fileText, int *ignored = nullptr);
+constexpr size_t kMaxHeardWords = 4;  // on the left of a correction
+struct Correction { std::vector<std::string> heard; std::string written; };  // `heard` in lower case
+// The names among the entries: plain lines and the right sides of corrections.
+// A right side without a capital or digit is ordinary text, not a name.
+std::vector<std::string> listedWords(const std::vector<std::string> &entries, std::vector<Correction> *corrections = nullptr);
+// The corrections alone, for use without the model: whole words, any capitals.
+// Punctuation and spacing stay.
+std::string applyCorrections(const std::string &text, const std::vector<Correction> &corrections);
+std::string applyCorrections(const std::string &text, const std::vector<std::string> &entries);
 // Sentence shown to the model. A long list does not fit: `first` names then go in front.
 std::string nameList(const std::vector<std::string> &words, const std::vector<std::string> &first = {});
 bool nameListFits(const std::vector<std::string> &words);
@@ -35,7 +48,8 @@ public:
     struct Result { std::vector<std::string> words; int stable; };
     // `stable`: how many words will not change any more. `flush`: decide now.
     Result apply(const std::vector<std::string> &words, int stable, bool flush);
-    double maxDistance = 0.35, margin = 2.25, caseMargin = 3.0;
+    double maxDistance = 0.35, margin = 3.5, farMargin = 6.0, caseMargin = 3.0;
+    double nearDistance = 0.2;  // up to here `margin` is enough
 private:
     struct Candidate { double distance; int length; std::string heard, listed, name; };
     bool candidate(const std::vector<std::string> &words, size_t i, Candidate &best);

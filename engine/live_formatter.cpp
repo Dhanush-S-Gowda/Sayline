@@ -76,7 +76,8 @@ LiveFormatter::LiveFormatter(const std::string &gguf, std::vector<std::string> l
     : m_lm(std::make_unique<Lm>(gguf, threads)), m_search(std::make_unique<GapSearch>(*m_lm)) {
     for (int id : m_search->gapTokens())
         if (m_lm->piece(id).find_first_not_of(' ') != std::string::npos) m_punctuation.push_back(id);
-    listed = limitWords(listed);  // the caller's list need not come from parseWordList
+    // The caller's list need not come from parseWordList.
+    listed = listedWords(limitWords(listed), &m_corrections);
     if (!listed.empty()) {
         // Without the list, unusual names surprise the small model so much that
         // it puts line breaks in front of them.
@@ -106,6 +107,7 @@ void LiveFormatter::hintNames() {
 }
 void LiveFormatter::setTranscript(const std::string &text, bool flush) {
     m_words = transcriptWords(text);
+    if (!m_corrections.empty()) m_words = splitWords(applyCorrections(joinWords(m_words), m_corrections));
     m_flush = flush;
     m_stable = flush ? int(m_words.size()) : std::max(0, int(m_words.size()) - 1);  // the newest word may still change
     if (m_corrector) {
@@ -202,7 +204,15 @@ bool LiveFormatter::step() {
     // 2. the full search at this boundary, once there is enough right context
     if (i + size_t(lookahead) > stable && limit == m_words.size() && !m_flush) return m_done.size() > first;
     const std::vector<std::string> right(m_words.begin() + long(i), m_words.begin() + long(std::min(i + size_t(lookahead), limit)));
-    const auto r = m_search->search(0, window(), joinWords(right), options)[0];
+    auto o = options;
+    if (const int k = listNumberWords(right)) {
+        // Item 2 needs an item 1; item 1 needs punctuation before it.
+        const int number = listNumber(right[size_t(k) - 1]);
+        o.numbers = number == 1 ? SearchOptions::AfterPunctuation
+            : ("\n" + m_text).find("\n" + std::to_string(number - 1) + ".") != std::string::npos ? SearchOptions::Anywhere
+            : SearchOptions::Never;
+    }
+    const auto r = m_search->search(0, window(), joinWords(right), o)[0];
     const auto shown = splitWords(r.words);
     auto gap = r.gap;
     if (m_text.empty()) gap.erase(0, std::min(gap.find_first_not_of(" \n\t"), gap.size()));

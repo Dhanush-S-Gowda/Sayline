@@ -1,0 +1,36 @@
+I finished the build this morning. It passed on the second try, but the tests are still slow.
+Can you send me the report before lunch? I need to check the numbers.
+The new version is much faster. We measured it on two machines and both showed the same gain.
+When the server starts, it loads the model into memory. This takes a few seconds.
+Why does the window flicker when I move it? I could not reproduce that on my laptop.
+I use this tool to write emails, notes and messages to my team.
+There are two things we need to do:\n1. Update the documentation.\n2. Test the installer on a clean machine.
+We moved from a speech to text pipeline to a single model. The result is simpler.
+I gave it to a couple of friends to try. One of them found a bug in the settings page.
+However, the battery drains quickly when the fan is running. We should look into that.
+Do you think this is ready to ship? If not, tell me what is missing.
+The plan has three steps:\n1. Record the audio.\n2. Turn it into text.\n3. Clean up the punctuation.
+She asked me to join the call at two, but I had another meeting.
+It works well on my desktop. On the old laptop, it takes much longer.
+What happens if the network is down? The app keeps the audio and tries again later.
+For example, you can say a number and it will stay a number in the text.
+I want one clean package that runs everywhere, and I want it this week.
+The main problem is memory. The model needs about a gigabyte, which is too much for small devices.
+Please check the logs, restart the service and tell me whether the error comes back.
+How long did the upload take? It felt like forever.
+After the update, the icon disappeared from the panel. I had to log out and log in again.
+My goals for today are as follows:\n1. Fix the crash.\n2. Write two new tests.\n3. Review the open pull request.
+The meeting went well. Everyone agreed on the design, so we can start on Monday.
+Is there a way to make the text appear faster? I am waiting several seconds after each sentence.
+If you speak slowly, the result is better. If you rush, some words get lost.
+This is an open source project, so anyone can read the code and suggest changes.
+I tried it with one headset and two microphones, and the headset gave the best result.
+Unfortunately, the download failed halfway. I will try again tonight.
+Where did you save the file? I looked in the downloads folder but it was not there.
+The first version was slow. The second version is better, although it still uses a lot of memory.
+Let me explain how it works. You press a key, speak and press the key again.
+Thanks for your help. I will let you know how it goes.
+We tested it with a few users. Their feedback was mostly positive.
+Would it be possible to add a dark theme? Several people have asked for it.
+The model reads the last few words, scores each mark and picks the most likely one.
+I am not sure that this is the right approach, but it is worth a try.

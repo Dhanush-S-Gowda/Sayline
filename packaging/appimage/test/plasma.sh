@@ -1,5 +1,5 @@
 #!/bin/bash
-# In a private D-Bus session with a virtual KWin. usage: plasma.sh full|refuse
+# In a private D-Bus session with a virtual KWin. usage: plasma.sh
 export HOME=/tmp/home LANG=C.UTF-8
 export XDG_RUNTIME_DIR=/tmp/run XDG_DATA_HOME=$HOME/.local/share XDG_CONFIG_HOME=$HOME/.config \
     XDG_CACHE_HOME=$HOME/.cache XDG_STATE_HOME=$HOME/.local/state
@@ -16,4 +16,4 @@ export WAYLAND_DISPLAY=nested-0 QT_QPA_PLATFORM=wayland XDG_CURRENT_DESKTOP=KDE 
     KDE_SESSION_VERSION=${PLASMA:-6} KWIN_COMPOSE=Q QT_QUICK_BACKEND=software QT_FORCE_STDERR_LOGGING=1 \
     QT_LOGGING_RULES='kwin_scripting.debug=true;js.debug=true' USER_MARKER=kept \
     SAYLINE_LM=/models/model.gguf PULSE_SERVER=unix:/tmp/run/pulse/native
-exec timeout 400 dbus-run-session -- bash /t/session.sh "$1"
+exec timeout 400 dbus-run-session -- bash /t/session.sh

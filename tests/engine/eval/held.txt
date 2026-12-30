@@ -1,0 +1,36 @@
+The release is nearly done. We only need to sign the files and write the notes.
+Could you look at this before Friday? The client is waiting for an answer.
+I changed the shortcut to something easier. Now I can start dictation with one hand.
+While the model is loading, the app shows a small spinner. It goes away after a moment.
+Why is the second run so much faster than the first? I think the file is cached.
+We support Linux, Windows and macOS, although the last two are still experimental.
+There are a few things to remember:\n1. Keep the microphone close.\n2. Speak in full sentences.
+The goal is to turn speech to text without sending anything to the cloud.
+My brother tried it yesterday. He liked the speed but not the colours.
+Therefore, we decided to keep the old design. It is familiar and people like it.
+Did the tests pass on your machine? They failed twice on mine.
+The setup has three parts:\n1. A speech model.\n2. A small language model.\n3. A simple window.
+He gave the keys to the manager at one, and then he went home.
+On a fast computer it feels instant. On a slow one, there is a short delay.
+What do you mean by that? I thought we had already agreed.
+In other words, the app never changes what you said. It only adds punctuation and capitals.
+I need one more day to finish this, and then it is all yours.
+The biggest risk is time. We have two weeks left, which is not much.
+Open the menu, choose the word list and add the names you use often.
+How much disk space does it need? About one gigabyte in total.
+Before you start, make sure the battery is charged. The update takes a while.
+We will do it in this order:\n1. Back up the data.\n2. Install the update.\n3. Restart the computer.
+The weather was terrible. Nobody wanted to walk, so we took a taxi.
+Can the list be edited from the app? That would save a lot of effort.
+When I pause, the text appears. When I keep talking, it waits.
+The code is small and clean, so it should be easy to maintain.
+I sent two emails and one message, but nobody has replied.
+Actually, the problem was a missing library. Installing it fixed everything.
+Which version are you using? The newest one has a fix for that.
+The tool is useful. It saves me time, although I still check the text before sending it.
+Here is what happens. The audio goes to the speech model and the words come back.
+Good luck with the demo. I am sure it will go well.
+Our users are happy with the accuracy. Some of them want better punctuation.
+Should we release it today or wait until next week? I prefer to wait.
+The program listens, writes the words and copies them to the clipboard.
+It is not perfect yet, but it is already much better than typing.

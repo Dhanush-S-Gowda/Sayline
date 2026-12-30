@@ -83,6 +83,7 @@ private:
         qunsetenv("SAYLINE_WORDS");
         qunsetenv("SAYLINE_TERMINAL_CLASSES");
         qputenv("SAYLINE_PORT", "1");
+        qputenv("SAYLINE_DESKTOP", "kde");  // tests that mean another desktop say so
         installTools();
         guard();
     }

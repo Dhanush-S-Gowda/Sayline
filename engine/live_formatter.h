@@ -44,6 +44,7 @@ private:
     Tokens m_punctuation;
     void hintNames();
     std::vector<std::string> m_listed, m_used;  // m_used: listed names in this text
+    std::vector<Correction> m_corrections;
     std::string m_text;
     std::vector<std::string> m_done;   // input words already in m_text
     std::vector<size_t> m_marks;       // m_text.size() after each of them

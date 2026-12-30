@@ -20,10 +20,12 @@ if [ -r /proc/cpuinfo ]; then
 fi
 # nemo-speech installs here, and D-Bus activation does not always have it in PATH.
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$PATH:$HOME/.local/bin" ;; esac
+# Last, so that the system's wl-copy and wl-paste are preferred to the bundled ones.
+PATH="$PATH:$here/usr/libexec/wl-clipboard"
 export PATH
 
 case "${1:-}" in
-    --install | --uninstall | --check | --fetch-model)
+    --install | --uninstall | --check | --fetch-model | --setup)
         APPDIR="$here" exec bash "$here/usr/share/sayline/integration.sh" "$@" ;;
     --format) shift; exec "$here/usr/bin/sayline-format" "$@" ;;
 esac
@@ -33,25 +35,20 @@ for argument in "$@"; do
     case "$argument" in
         --paste | --paste=* | --prune-history | --migrate-state | --quit | -h | --help | --help-all | -v | --version)
             window=no ;;
-        --preview | --smoke-test) window=preview ;;
     esac
 done
-if [ "$window" != no ] && [ "${QT_QPA_PLATFORM:-}" != offscreen ]; then
-    [ -n "${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}" ] || die "needs KDE Plasma 6 on Wayland; this is not a Wayland session."
-fi
+# Which desktop it is, and how Qt draws on it, is the application's own business.
 if [ "$window" = yes ]; then
-    case "${KDE_SESSION_VERSION:-6}" in
-        [0-5]) die "needs KDE Plasma 6; this is Plasma ${KDE_SESSION_VERSION}." ;;
+    case "${QT_QPA_PLATFORM:-}" in
+        offscreen* | minimal* | vnc*) ;;
+        *) [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}" ] \
+            || die "there is no display. Start Sayline from a graphical session." ;;
     esac
-    owned=$("$here/usr/bin/qdbus" org.freedesktop.DBus /org/freedesktop/DBus \
-        org.freedesktop.DBus.NameHasOwner org.kde.KWin 2>/dev/null) || owned=""
-    [ "$owned" != false ] || die "needs KDE Plasma 6 on Wayland; KWin is not running in this session."
 fi
 
 # The bundled Qt takes its files from qt.conf only; another Qt's settings break it.
 unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH \
     QT_QPA_PLATFORMTHEME QT_QUICK_CONTROLS_STYLE QT_STYLE_OVERRIDE
-case "${QT_QPA_PLATFORM:-}" in xcb*) unset QT_QPA_PLATFORM ;; esac
 # The AppImage's own variables are not for the programs Sayline starts.
 unset APPDIR APPIMAGE ARGV0 OWD
 exec "$here/usr/bin/sayline" "$@"

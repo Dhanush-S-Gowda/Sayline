@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs in the build container: /src tree, /cache downloads, /work scratch, /out result.
 set -euo pipefail
+trap 'echo "build-inside.sh: line $LINENO failed" >&2' ERR
 qt=/work/qt
 app=/work/AppDir
 packaging=/src/packaging/appimage
@@ -13,6 +14,11 @@ done
 tar -C /work/cmake --strip-components=1 -xzf /cache/cmake.tar.gz
 tar -C /work/llama --strip-components=1 -xzf /cache/llama.tar.gz
 tar -C /work/flite --strip-components=1 -xzf /cache/flite.tar.gz
+mkdir -p /work/wl-clipboard
+tar -C /work/wl-clipboard --strip-components=1 -xzf /cache/wl-clipboard.tar.gz
+CC=gcc-12 meson setup /work/wl-build /work/wl-clipboard --buildtype=release \
+    -Dzshcompletiondir=no -Dfishcompletiondir=no
+ninja -C /work/wl-build -j "$JOBS"
 
 version="$(sed -n -E 's/^project\(Sayline VERSION ([0-9.]+).*/\1/p' /src/CMakeLists.txt)"
 [[ -n "$version" ]]
@@ -24,16 +30,22 @@ export LD_LIBRARY_PATH="$qt/lib"  # for moc and friends, in this container only
 /work/cmake/bin/cmake --build /work/cmake-build -j "$JOBS" --target sayline sayline-format
 unset LD_LIBRARY_PATH
 
+rm -rf "$app"
 usr="$app/usr"
 mkdir -p "$usr/bin" "$usr/lib" "$usr/plugins" "$usr/qml" "$usr/share/sayline" "$usr/share/licenses"
 cp /work/cmake-build/sayline /work/cmake-build/engine/sayline-format "$qt/bin/qdbus" "$usr/bin/"
 printf '[Paths]\nPrefix=..\n' > "$usr/bin/qt.conf"
+# A directory of their own, which AppRun puts at the end of PATH.
+install -D -s -m 755 -t "$usr/libexec/wl-clipboard" /work/wl-build/src/wl-copy /work/wl-build/src/wl-paste
 
 # ggml loads its CPU back ends by name, so nothing lists them as needed.
 find /work/cmake-build -name 'libggml-cpu-*.so' -exec cp -t "$usr/lib" {} +
 ls "$usr/lib"/libggml-cpu-*.so >/dev/null
 
 for plugin in platforms/libqwayland-generic.so platforms/libqwayland-egl.so platforms/libqoffscreen.so \
+    platforms/libqxcb.so xcbglintegrations/libqxcb-egl-integration.so xcbglintegrations/libqxcb-glx-integration.so \
+    platforminputcontexts/libcomposeplatforminputcontextplugin.so \
+    platforminputcontexts/libibusplatforminputcontextplugin.so wayland-decoration-client/libbradient.so \
     wayland-shell-integration/libxdg-shell.so wayland-graphics-integration-client/libqt-plugin-wayland-egl.so \
     multimedia/libffmpegmediaplugin.so imageformats/libqico.so; do
     install -D -m 755 "$qt/plugins/$plugin" "$usr/plugins/$plugin"
@@ -49,8 +61,10 @@ for module in $(sed -n -E 's/^import (Qt[A-Za-z0-9.]*).*/\1/p' /src/qml/*.qml | 
     [[ -f "$usr/qml/${module//.//}/qmldir" ]] || { echo "QML module $module is not bundled" >&2; exit 1; }
 done
 
-# Libraries every Plasma desktop has, or that must match its drivers, stay the system's.
-host='^(ld-linux.*|lib(c|m|dl|rt|pthread|resolv|stdc\+\+|gcc_s|z|GL|EGL|GLX|OpenGL|GLdispatch|drm|gbm|vulkan|X11|X11-xcb|xcb|Xext|Xrandr|Xrender|Xfixes|Xi|Xv|fontconfig|freetype|harfbuzz|fribidi|expat|uuid|wayland-client|wayland-cursor|wayland-egl|xkbcommon|glib-2\.0|gthread-2\.0|gobject-2\.0|gio-2\.0|gmodule-2\.0|dbus-1|pulse|asound))\.so(\..*)?$'
+# Left to the system: the C and C++ runtime, what must match the graphics driver (GL,
+# DRM, and the X11 and XCB parts Mesa uses), what the system's fonts, sound and message
+# bus need, and GLib, which the system's HarfBuzz links. Everything else is bundled.
+host='^(ld-linux.*|lib(c|m|dl|rt|pthread|resolv|stdc\+\+|gcc_s|z|zstd|GL|EGL|GLX|GLdispatch|drm|gbm|vulkan|X11|X11-xcb|xcb|xcb-(dri2|dri3|glx|present|randr|shm|sync|xfixes)|wayland-client|fontconfig|freetype|harfbuzz|fribidi|expat|uuid|glib-2\.0|gthread-2\.0|gobject-2\.0|gio-2\.0|gmodule-2\.0|dbus-1|pulse|asound))\.so(\..*)?$'
 : > /work/host-libs
 : > /work/system-libs
 mapfile -t queue < <(find "$usr/bin" "$usr/lib" "$usr/plugins" "$usr/qml" -type f \( -name '*.so*' -o -perm -u+x \))
@@ -60,11 +74,13 @@ while ((${#queue[@]})); do
         [[ -e "$usr/lib/$need" ]] && continue
         if [[ "$need" =~ $host ]]; then echo "$need" >> /work/host-libs; continue; fi
         found="$(find "$qt/lib" /work/cmake-build -name "$need" -print -quit)"
+        # Qt's official binaries come from RHEL; Ubuntu names the same bzip2 differently.
+        [[ "$need" != libbz2.so.1 ]] || found=/lib/x86_64-linux-gnu/libbz2.so.1.0
         if [[ -z "$found" ]]; then
-            found="$(/sbin/ldconfig -p | awk -v n="$need" '$1 == n && /x86-64/ {print $NF; exit}')"
+            found="$(/sbin/ldconfig -p | awk -v n="$need" '$1 == n && /x86-64/ && !seen++ {print $NF}')"
             [[ -n "$found" ]] || { echo "Cannot find $need (needed by $file)" >&2; exit 1; }
-            echo "$need $found" >> /work/system-libs
         fi
+        case "$found" in "$qt"/* | /work/*) ;; *) echo "$need $found" >> /work/system-libs ;; esac
         cp -L "$found" "$usr/lib/$need"
         queue+=("$usr/lib/$need")
     done < <(objdump -p "$file" 2>/dev/null | awk '$1 == "NEEDED" {print $2}')
@@ -81,10 +97,15 @@ strip --strip-unneeded "$usr/bin/sayline" "$usr/bin/sayline-format" "$usr/lib"/l
 
 install -m 755 "$packaging/AppRun" "$app/AppRun"
 install -m 755 "$packaging/integration.sh" "$usr/share/sayline/integration.sh"
-cp -r /src/packaging/kwin-shortcut "$usr/share/sayline/kwin-shortcut"
+cp -R /src/packaging/kwin-shortcut "$usr/share/sayline/kwin-shortcut"
 cp /src/packaging/org.sayline.Sayline.desktop /src/packaging/icons/org.sayline.Sayline.png "$app/"
 cp /src/packaging/org.sayline.Sayline.desktop /src/packaging/icons/org.sayline.Sayline.png "$usr/share/sayline/"
 cp "$app/org.sayline.Sayline.png" "$app/.DirIcon"
+# The menu action "Edit words", unless the desktop file brings actions of its own.
+for desktop in "$app/org.sayline.Sayline.desktop" "$usr/share/sayline/org.sayline.Sayline.desktop"; do
+    grep -q '^Actions=' "$desktop" || printf '%s\n' 'Actions=words;' '' '[Desktop Action words]' \
+        'Name=Edit words' 'Exec=sayline --words' >> "$desktop"
+done
 echo "$version" > "$usr/share/sayline/version"
 
 licences="$usr/share/licenses"
@@ -97,10 +118,13 @@ for extra in /work/llama/licenses/*; do [[ -f "$extra" ]] && cp "$extra" "$licen
 cp /work/flite/COPYING "$licences/Flite.txt"
 cp /cache/icu-LICENSE "$licences/ICU.txt"
 cp /cache/runtime-LICENSE "$licences/AppImage-type2-runtime.txt"
+cp /work/wl-clipboard/COPYING "$licences/wl-clipboard-GPL-3.0.txt"
 mkdir -p "$licences/qt-sbom"
 cp "$qt"/sbom/{qtbase,qtdeclarative,qtwayland,qtmultimedia,qtwebsockets}-*.source.spdx "$licences/qt-sbom/"
-while read -r name path; do
-    owner="$(dpkg -S "*/$name" 2>/dev/null | head -n1 | cut -d: -f1)"
+while read -r _ path; do
+    # The file behind the name belongs to the package; /lib is /usr/lib to dpkg.
+    real="$(readlink -f -- "$path")"
+    owner="$( (dpkg -S "$real" || dpkg -S "${real#/usr}") 2>/dev/null | sed -n '1s/:.*//p')"
     [[ -n "$owner" ]] && cp "/usr/share/doc/$owner/copyright" "$licences/$owner.txt"
 done < /work/system-libs
 cat > "$licences/NOTICE.txt" <<NOTICE
@@ -114,6 +138,8 @@ Source: https://ffmpeg.org/releases/ and Qt's build scripts in qt5.git.
 ICU 73.2 (ICU.txt). llama.cpp/ggml b13759, MIT. Flite's CMU lexicon, BSD-style.
 AppImage type2 runtime 20251108, MIT, statically linking libfuse (LGPL-2.1),
 squashfuse, zlib and zstd. Source: https://github.com/AppImage/type2-runtime
+wl-clipboard 2.3.0 (wl-copy, wl-paste; separate programs), GPL-3.0-or-later.
+Source: https://github.com/bugaevc/wl-clipboard/archive/refs/tags/v2.3.0.tar.gz
 Third-party code inside Qt is listed with its licences in qt-sbom/.
 NOTICE
 
@@ -130,8 +156,8 @@ mv -f "/out/$name.part" "/out/$name"
     echo "Left to the system:"; sort -u /work/host-libs
     echo "System libraries bundled:"; sort -u /work/system-libs
     echo "Newest glibc symbol needed:"
-    find "$app" -type f -exec objdump -T {} + 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n1
+    find "$app" -type f -exec objdump -T {} + 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -n1 || true
     echo "Newest libstdc++ symbol needed:"
-    find "$app" -type f -exec objdump -T {} + 2>/dev/null | grep -oE 'GLIBCXX_[0-9.]+' | sort -Vu | tail -n1
+    find "$app" -type f -exec objdump -T {} + 2>/dev/null | grep -oE 'GLIBCXX_[0-9.]+' | sort -Vu | tail -n1 || true
 } > "/out/$name.contents.txt"
 ls -l "/out/$name"; cat "/out/$name.sha256"

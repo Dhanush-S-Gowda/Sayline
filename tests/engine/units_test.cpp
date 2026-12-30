@@ -97,6 +97,36 @@ static void hashes() {
     CHECK_EQ(parseWordList(big + "Zorvane"), Words{"Zorvane"});
 }
 
+static void corrections() {
+    const Words list{"saline = Sayline", "array line = Sayline", "one two three four = Quad", "teh = the", "Zorvane"};
+    // A correction line is kept as it is; its right side is a listed word.
+    CHECK_EQ(parseWordList("saline  =  Sayline\n"), Words{"saline = Sayline"});
+    std::vector<Correction> found;
+    CHECK_EQ(listedWords(list, &found), (Words{"Sayline", "Quad", "Zorvane"}));  // "the" is no name
+    CHECK_EQ(found.size(), size_t(4));
+    // Without " = " a line is a plain word; half a correction is nothing.
+    CHECK_EQ(listedWords({"a=b", "x =", "= y", "one two three four five = Six"}), (Words{"a=b"}));
+    const std::string left(64, 'a'), right(64, 'B');
+    CHECK_EQ(parseWordList(left + " = " + right), Words{left + " = " + right});
+
+    const auto fix = [&](const std::string &s) { return applyCorrections(s, list); };
+    CHECK_EQ(fix(""), std::string());
+    CHECK_EQ(fix("I use saline daily"), std::string("I use Sayline daily"));
+    CHECK_EQ(fix("SALINE, Saline. (saline)"), std::string("Sayline, Sayline. (Sayline)"));
+    CHECK_EQ(fix("the Array  Line app"), std::string("the Sayline app"));
+    CHECK_EQ(fix("saline's size"), std::string("Sayline's size"));
+    CHECK_EQ(fix("one two three four"), std::string("Quad"));
+    // Whole words only; punctuation or a line break ends a phrase; spacing stays.
+    CHECK_EQ(fix("salines unsaline"), std::string("salines unsaline"));
+    CHECK_EQ(fix("an array, line by line"), std::string("an array, line by line"));
+    CHECK_EQ(fix("an array\nline"), std::string("an array\nline"));
+    CHECK_EQ(fix("  a\n\n1. saline\t"), std::string("  a\n\n1. Sayline\t"));
+    // Ordinary words take the capital that was heard.
+    CHECK_EQ(fix("Teh end of teh day"), std::string("The end of the day"));
+    CHECK_EQ(applyCorrections("saline", Words{}), std::string("saline"));
+    CHECK_EQ(applyCorrections("new york", Words{"new = old", "new york = NYC"}), std::string("NYC"));  // the longest
+}
+
 static void names() {
     const auto sentence = nameList({"Zorvane", "Velmora Prime"});
     CHECK(sentence.find("Zorvane") != std::string::npos);
@@ -213,6 +243,6 @@ static void missingModel() {
 }
 
 int main() {
-    wordList(); wordLimits(); hashes(); names(); splitting(); listNumbers(); possessives(); transcripts(); sounds(); missingModel();
+    wordList(); wordLimits(); hashes(); corrections(); names(); splitting(); listNumbers(); possessives(); transcripts(); sounds(); missingModel();
     return finishTests();
 }

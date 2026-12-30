@@ -13,10 +13,19 @@
 namespace sayline {
 
 struct GapResult { std::string gap, words; double logprob; };
-struct SearchOptions { int depth = 2, beam = 8, rescore = 4; double margin = 8.0; };
+struct SearchOptions {
+    int depth = 2, beam = 8, rescore = 4;
+    double margin = 8.0;
+    // Added to a gap that ends a sentence: the small model prefers a comma too often.
+    double sentenceBonus = 0.5;
+    // Where "two" may become "2.": anywhere a line starts, or only after punctuation
+    // ("meeting is at two" is no list), or not at all.
+    enum Numbers { Never, AfterPunctuation, Anywhere } numbers = Anywhere;
+};
 
 // How many leading words a list number replaces: "one ..." 1, "and three ..." 2, else 0.
 int listNumberWords(const std::vector<std::string> &words);
+int listNumber(const std::string &word);  // "two", "second" → 2; other words 0
 std::vector<std::string> splitWords(const std::string &text);
 std::string joinWords(const std::vector<std::string> &words, size_t from = 0, size_t to = size_t(-1));
 std::string withoutPossessive(const std::string &word);
@@ -28,7 +37,7 @@ void capitalize(std::string &word);
 class GapSearch {
 public:
     explicit GapSearch(Lm &lm);
-    // Best first; never empty.
+    // Best first; never empty. `logprob` includes the sentence bonus.
     std::vector<GapResult> search(int slot, const std::string &prefix, const std::string &words, const SearchOptions &options);
     const Tokens &gapTokens() const { return m_vocab; }
     std::set<std::string> keepCase;  // words whose capitals are never changed

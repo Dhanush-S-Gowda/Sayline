@@ -1,4 +1,7 @@
 #include "clipboardwriter.h"
+#include "desktop.h"
+#include <QClipboard>
+#include <QGuiApplication>
 
 namespace {
 const QString mimeType = QStringLiteral("text/plain;charset=utf-8");
@@ -9,7 +12,7 @@ ClipboardWriter::ClipboardWriter(QObject *parent) : QObject(parent) {
     m_retry.setSingleShot(true);
     m_retry.setInterval(50);
     connect(&m_deadline, &QTimer::timeout, this, [this] {
-        reject("Wayland clipboard publication timed out. No paste keys were sent.");
+        reject("Clipboard publication timed out. No paste keys were sent.");
     });
     connect(&m_retry, &QTimer::timeout, this, &ClipboardWriter::verify);
     connect(&m_process, &QProcess::started, this, [this] {
@@ -45,9 +48,7 @@ ClipboardWriter::ClipboardWriter(QObject *parent) : QObject(parent) {
             const auto room = m_expected.size() + 1 - m_observed.size();
             if (room > 0) m_observed += remaining.left(room);
             if (m_observed == m_expected) {
-                m_stage = Idle; m_deadline.stop();
-                m_expected.clear(); m_observed.clear();
-                emit ready();
+                succeed();
             } else {
                 m_retry.start();
             }
@@ -65,11 +66,28 @@ void ClipboardWriter::publish(const QString &text) {
     m_expected = text.toUtf8(); m_observed.clear();
     m_stage = Copying;
     m_deadline.start();
+    m_wl = desktop::wlClipboard();
+    if (!m_wl) {
+        QGuiApplication::clipboard()->setText(text);
+        m_stage = Verifying;
+        m_retry.start();  // ready() is never emitted from inside publish()
+        return;
+    }
     // wl-copy forks its clipboard owner only after the offer is established.
     // Read text on stdin: do not expose dictated content in process arguments.
     m_process.start("wl-copy", {"--type", mimeType});
 }
+void ClipboardWriter::succeed() {
+    m_stage = Idle; m_deadline.stop();
+    m_expected.clear(); m_observed.clear();
+    emit ready();
+}
+void ClipboardWriter::readBack() {
+    if (QGuiApplication::clipboard()->text().toUtf8() == m_expected) succeed();
+    else m_retry.start();
+}
 void ClipboardWriter::verify() {
+    if (m_stage == Verifying && !m_wl) { readBack(); return; }
     if (m_stage != Verifying || m_process.state() != QProcess::NotRunning) return;
     m_observed.clear();
     m_process.start("wl-paste", {"--no-newline", "--type", mimeType});

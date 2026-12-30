@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 result() { printf 'RESULT %s %s %s\n' "$1" "$2" "$3"; }
 a="$HOME/My Apps/Sayline test.AppImage"
 run() { "$a" --appimage-extract-and-run "$@"; }
@@ -18,19 +19,6 @@ kwin_version=$(kwin_wayland --version 2>/dev/null | tail -1)
 result kwin INFO "$kwin_version"
 files() { (cd "$HOME" && find . \( -type f -o -type l -o -type d \) ! -path './fakes*' ! -path './My Apps*' \
     ! -path './.cache*' ! -name '*.log' ! -name 'child-env.*' ! -name selection | sort); }
-
-if [ "$1" = refuse ]; then
-    files > /tmp/run/before
-    out=$(run --install 2>&1); code=$?; printf '%s\n' "$out"
-    files > /tmp/run/after
-    if [ $code = 1 ] && printf '%s' "$out" | grep -q 'Plasma 6' \
-        && [ ! -e "$XDG_DATA_HOME/dbus-1/services/org.sayline.Sayline.service" ]; then
-        result install-refused PASS "$(printf '%s' "$out" | grep -m1 -o 'Sayline: .*')"
-    else result install-refused FAIL "exit $code"; fi
-    out=$(run --toggle 2>&1); code=$?
-    if [ $code = 1 ]; then result start-refused PASS "$out"; else result start-refused FAIL "exit $code $out"; fi
-    exit 0
-fi
 
 out=$(run --check 2>&1); code=$?; printf '%s\n' "$out"
 if [ $code = 0 ]; then result check-session PASS "exit 0"; else result check-session FAIL "exit $code: $(printf '%s' "$out" | grep MISSING | tr '\n' ';')"; fi

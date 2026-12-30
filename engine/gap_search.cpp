@@ -100,6 +100,11 @@ bool atLineStart(const std::string &s) {
     while (i && (s[i - 1] == ' ' || s[i - 1] == '\t')) --i;
     return i && s[i - 1] == '\n';
 }
+// Nothing, or a mark that can introduce a list, before the line breaks.
+bool afterPunctuation(const std::string &s) {
+    const size_t end = s.find_last_not_of(" \t\n");
+    return end == std::string::npos || std::string(".:;,!?").find(s[end]) != std::string::npos;
+}
 bool afterLineBreakDigits(const std::string &s) {
     size_t i = s.size();
     while (i && digit(s[i - 1])) --i;
@@ -147,6 +152,7 @@ std::string joinWords(const std::vector<std::string> &words, size_t from, size_t
     for (size_t i = from; i < std::min(to, words.size()); ++i) s += (i > from ? " " : "") + words[i];
     return s;
 }
+int listNumber(const std::string &word) { return numberOf(word); }
 int listNumberWords(const std::vector<std::string> &w) {
     if (!w.empty() && numberOf(w[0])) return 1;
     return w.size() > 1 && lower(w[0]) == "and" && numberOf(w[1]) ? 2 : 0;
@@ -177,7 +183,7 @@ std::vector<GapResult> GapSearch::search(int slot, const std::string &rawPrefix,
     const bool fixed = keepCase.count(withoutPossessive(words.substr(0, words.find(' ')))) > 0;
     for (const auto &v : fixed ? std::vector<std::string>{words} : caseVariants(words))
         for (const char *space : {" ", ""}) endings.push_back({space + v, m_lm.encode(space + v)[0]});
-    const auto numbered = asListNumber(words);
+    const auto numbered = o.numbers == SearchOptions::Never ? std::string() : asListNumber(words);
     if (!numbered.empty()) endings.push_back({numbered, m_lm.encode(numbered)[0]});
 
     struct Found { std::string gap, ending; double score; Tokens path; };
@@ -198,6 +204,7 @@ std::vector<GapResult> GapSearch::search(int slot, const std::string &rawPrefix,
                 if (texts[i].empty() && glued && !spaced) continue;      // two words would merge
                 if (spaced && endsWith(joined, "\n")) continue;          // would be indented
                 if (e.text == numbered && !lineStart) continue;          // "I have 1. Question"
+                if (e.text == numbered && o.numbers == SearchOptions::AfterPunctuation && !afterPunctuation(joined)) continue;
                 const double s = gapLp[i] + next[size_t(e.first)];
                 auto it = std::find_if(found.begin(), found.end(), [&](const Found &f) { return f.gap == texts[i] && f.ending == e.text; });
                 if (it == found.end()) found.push_back({texts[i], e.text, s, gaps[i]});
@@ -293,7 +300,9 @@ std::vector<GapResult> GapSearch::search(int slot, const std::string &rawPrefix,
         double sum = 0;
         for (double v : options[k]) sum += std::exp(v - top);
         const bool spaced = pairs[k].ending[0] == ' ';
-        results.push_back({pairs[k].gap + (spaced ? " " : ""), spaced ? pairs[k].ending.substr(1) : pairs[k].ending, top + std::log(sum)});
+        const double bonus = pairs[k].gap.find_first_of(".!?") == std::string::npos ? 0 : o.sentenceBonus;
+        results.push_back({pairs[k].gap + (spaced ? " " : ""), spaced ? pairs[k].ending.substr(1) : pairs[k].ending,
+                           top + std::log(sum) + bonus});
     }
     std::stable_sort(results.begin(), results.end(), [](const GapResult &a, const GapResult &b) { return a.logprob > b.logprob; });
     return results;

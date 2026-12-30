@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# --check, --fetch-model, --install and --uninstall of the Sayline AppImage.
+# --check, --fetch-model, --setup, --install and --uninstall of the Sayline AppImage.
 set -euo pipefail
 here="${APPDIR:?}"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -10,6 +10,9 @@ qdbus="$here/usr/bin/qdbus"
 model_name=SmolLM2-135M-Q8_0.gguf
 model_sha256=813966e2b5e5aba261f6f198849a13b815db3c77bf4e389e72aa1e0f35a0d455
 model_url="https://huggingface.co/ggml-org/SmolLM2-135M-GGUF/resolve/1076b85d135017971845b19b8d07df1479155988/$model_name"
+gnome_schema=org.gnome.settings-daemon.plugins.media-keys
+gnome_key=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/sayline/
+speech_installer=https://github.com/NVIDIA/NeMo-Speech.cpp/raw/main/scripts/install.sh
 ydotool_hint='Optional, for automatic paste: install ydotool 1.0 or newer and run its daemon (ydotoold) with access to /dev/uinput.'
 
 say() { printf '%s\n' "$*"; }
@@ -35,12 +38,22 @@ missing_libraries() {
 name_owned() {  # true, false, or nothing when the bus cannot be asked
     "$qdbus" org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner "$1" 2>/dev/null || true
 }
-plasma_problem() {  # empty when this is a Plasma 6 Wayland session
-    if [[ -z "${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}" ]]; then echo 'not a Wayland session'
-    elif [[ "${KDE_SESSION_VERSION:-6}" =~ ^[0-5]$ ]]; then echo "this is Plasma $KDE_SESSION_VERSION"
-    elif [[ "$(name_owned org.kde.KWin)" != true ]]; then echo 'KWin is not running on the session bus'
-    elif ! have kwriteconfig6; then echo 'kwriteconfig6 (Plasma 6, package kconfig) is missing'
+has_display() { [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}" ]]; }
+# plasma: KDE Plasma 6 on Wayland, where Sayline can paste. gnome: GNOME, whose
+# shortcuts gsettings can set. other: everything else.
+desktop_kind() {
+    local current=":${XDG_CURRENT_DESKTOP:-}:"
+    if [[ -n "${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}" && ! "${KDE_SESSION_VERSION:-6}" =~ ^[0-5]$ \
+        && "$(name_owned org.kde.KWin)" == true ]] && have kwriteconfig6; then echo plasma
+    elif [[ "$current" == *:GNOME:* ]] && have gsettings \
+        && gsettings list-keys "$gnome_schema" 2>/dev/null | grep -x custom-keybindings >/dev/null; then echo gnome
+    else echo other
     fi
+}
+desktop_name() {
+    local session="${XDG_SESSION_TYPE:-}"
+    [[ -n "$session" ]] || { if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then session=wayland; else session=x11; fi; }
+    printf '%s, %s' "${XDG_CURRENT_DESKTOP:-unnamed desktop}" "$session"
 }
 ydotool_problem() {
     have ydotool || { echo 'not installed'; return; }
@@ -58,30 +71,38 @@ check() {
     libraries="$(missing_libraries | tr '\n' ' ')"
     if [[ -z "$libraries" ]]; then ok libraries "all found"
     else missing libraries "install the packages that provide: $libraries"; fi
-    problem="$(plasma_problem)"
-    if [[ -z "$problem" ]]; then ok "Plasma 6" "Wayland session with KWin"
-    else missing "Plasma 6" "$problem; Sayline needs KDE Plasma 6 on Wayland"; fi
+    local kind mode="copy only: the text is left in the clipboard, you paste it"
+    kind="$(desktop_kind)"
+    if [[ $kind == plasma ]]; then mode="paste mode: the text goes into the window you were in"; fi
+    if has_display; then ok desktop "$(desktop_name)"
+    else missing desktop "no display; run this in a graphical session"; fi
     if have nemo-speech; then ok nemo-speech "$(command -v nemo-speech)"
     else missing nemo-speech "curl -fsSL https://github.com/NVIDIA/NeMo-Speech.cpp/raw/main/scripts/install.sh | sh"; fi
     local speech="${NEMO_SPEECH_MODEL_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/nemo-speech/models}"
     if [[ -n "$(find -L "$speech" -name '*.gguf' -path '*nemotron*' -print -quit 2>/dev/null)" ]]; then
         ok "speech model" "nemotron-en"
     else missing "speech model" "run: nemo-speech pull nemotron-en"; fi
-    local tool
-    for tool in wl-copy wl-paste; do
-        if have "$tool"; then ok "$tool" "$(command -v "$tool")"
-        else missing "$tool" "install the package wl-clipboard"; fi
-    done
     local model="${SAYLINE_LM:-$data/sayline/models/$model_name}"
     if [[ -f "$model" ]]; then ok "language model" "$model"
     else optional "language model" "not there; for better text run this file with --fetch-model"; fi
-    if grep -qsx '[[:space:]]*paste[[:space:]]*=[[:space:]]*never[[:space:]]*' "$config/sayline/settings.ini"; then
-        optional ydotool "not used: paste is set to never"
-    else
-        problem="$(ydotool_problem)"
-        if [[ -z "$problem" ]]; then ok ydotool "daemon reachable: text is pasted"
-        else optional ydotool "$problem; text is copied, you press Ctrl+V. $ydotool_hint"; fi
+    if [[ $kind == plasma ]]; then
+        local tool
+        for tool in wl-copy wl-paste; do
+            if have "$tool"; then ok "$tool" "$(command -v "$tool")"
+            else missing "$tool" "install the package wl-clipboard"; fi
+        done
+        if grep -qsx '[[:space:]]*paste[[:space:]]*=[[:space:]]*never[[:space:]]*' "$config/sayline/settings.ini"; then
+            mode="copy only: paste is set to never"
+        else
+            problem="$(ydotool_problem)"
+            if [[ -z "$problem" ]]; then ok ydotool "daemon reachable"
+            else
+                mode="copy only: you press Ctrl+V"
+                optional ydotool "$problem. $ydotool_hint"
+            fi
+        fi
     fi
+    ok mode "$mode"
     return "$failed"
 }
 
@@ -150,9 +171,8 @@ install_desktop() {
     case "$self" in *[\"\\\$\`%]* | *$'\n'* | *$'\t'*)
         die "the path of the AppImage contains one of \" \\ \$ \` % . Move it and run --install again." ;;
     esac
-    local problem
-    problem="$(plasma_problem)"
-    [[ -z "$problem" ]] || die "$problem. Installing needs KDE Plasma 6 on Wayland."
+    local kind
+    kind="$(desktop_kind)"
     # Without FUSE the file can only run unpacked, also when D-Bus starts it.
     local mode=""
     if [[ ! -e /dev/fuse ]] || ! { have fusermount3 || have fusermount; }; then
@@ -189,9 +209,39 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 UNIT
-    sed "s|^Exec=.*|Exec=\"$(printf '%s' "$self" | sed 's/[&|]/\\&/g')\"$mode --toggle|" \
+    # Every Exec line keeps its own options.
+    sed "s|^Exec=sayline\b|Exec=\"$(printf '%s' "$self" | sed 's/[&|]/\\&/g')\"$mode|" \
         "$here/usr/share/sayline/org.sayline.Sayline.desktop" | put "$data/applications/org.sayline.Sayline.desktop"
     put "$data/icons/hicolor/256x256/apps/org.sayline.Sayline.png" < "$here/usr/share/sayline/org.sayline.Sayline.png"
+    if [[ $kind == plasma ]]; then install_kwin_files; fi
+    awk '!seen[$0]++' "$manifest.new" > "$manifest"; rm -f -- "$manifest.new"
+
+    if [[ -n "$(name_owned org.freedesktop.DBus)" ]]; then
+        reload_dbus
+        "$qdbus" org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListActivatableNames \
+            | grep -x org.sayline.Sayline >/dev/null \
+            || die "the files are in place, but D-Bus has not registered Sayline. Check XDG_DATA_HOME."
+    else
+        say "No session bus here: D-Bus learns about Sayline at the next login."
+    fi
+    if user_systemd; then
+        systemctl --user daemon-reload
+        systemctl --user enable --now sayline-history-cleanup.timer
+    else
+        say "No systemd user session: the hourly clean-up timer is not running (Sayline also cleans up while it runs)."
+    fi
+    say "Installed for $self. Run --install again if you move the file."
+    case "$kind" in
+        plasma) load_kwin_script ;;
+        gnome) install_gnome_shortcut "\"$self\"$mode --toggle" ;;
+        other)
+            say "Bind a key to this command in your desktop's keyboard settings:  \"$self\"$mode --toggle"
+            ;;
+    esac
+    say ""
+    check || say "Fix what is MISSING above before dictating."
+}
+install_kwin_files() {
     local source="$here/usr/share/sayline/kwin-shortcut" file
     while IFS= read -r file; do
         put "$data/kwin/scripts/sayline-shortcut/$file" < "$source/$file"
@@ -204,12 +254,8 @@ UNIT
     if ! recorded key kglobalshortcutsrc; then
         record key kglobalshortcutsrc "$(kreadconfig --file kglobalshortcutsrc --group kwin --key SaylineToggle)"
     fi
-    awk '!seen[$0]++' "$manifest.new" > "$manifest"; rm -f -- "$manifest.new"
-
-    reload_dbus
-    "$qdbus" org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListActivatableNames \
-        | grep -qx org.sayline.Sayline \
-        || die "the files are in place, but D-Bus has not registered Sayline. Check XDG_DATA_HOME."
+}
+load_kwin_script() {
     kwriteconfig6 --file kwinrc --group Plugins --key sayline-shortcutEnabled true
     kwin /Scripting org.kde.kwin.Scripting.unloadScript sayline-shortcut >/dev/null
     kwin /KWin org.kde.KWin.reconfigure >/dev/null
@@ -219,17 +265,73 @@ UNIT
         sleep 0.1
     done
     [[ "$loaded" == true ]] || die "KWin did not load the Sayline shortcut script."
-    if user_systemd; then
-        systemctl --user daemon-reload
-        systemctl --user enable --now sayline-history-cleanup.timer
-    else
-        say "No systemd user session: the hourly clean-up timer is not running (Sayline also cleans up while it runs)."
-    fi
-    say "Installed for $self. Press Ctrl+Space to dictate. Run --install again if you move the file."
+    say "Press Ctrl+Space to dictate."
     say "If Ctrl+Space belongs to another program, assign it in System Settings: KWin, 'Sayline: toggle dictation'."
     [[ -z "$(ydotool_problem)" ]] || say "$ydotool_hint"
-    say ""
-    check || say "Fix what is MISSING above before dictating."
+}
+
+# ---------------------------------------------------------------- GNOME shortcut
+gnome_paths() {  # the custom shortcuts there are, one path per line
+    gsettings get "$gnome_schema" custom-keybindings | grep -o "'[^']*'" | tr -d "'" || true
+}
+gnome_set_paths() {  # the paths as arguments
+    local list="" path
+    for path in "$@"; do list="$list${list:+, }'$path'"; done
+    gsettings set "$gnome_schema" custom-keybindings "[$list]"
+}
+gnome_string() { local value="${1//\\/\\\\}"; printf "'%s'" "${value//\'/\\\'}"; }  # as GVariant text
+accelerator() {  # <Primary><Shift>space and <Shift><Control>space give the same
+    local key="${1,,}" modifiers
+    modifiers="$(grep -o '<[^>]*>' <<< "$key" | sed 's/<primary>/<control>/; s/<ctrl>/<control>/' | sort -u | tr -d '\n')"
+    printf '%s%s' "$modifiers" "${key##*>}"
+}
+taken_shortcuts() {
+    local schema path binding
+    for schema in org.gnome.desktop.wm.keybindings org.gnome.shell.keybindings org.gnome.mutter.keybindings \
+        org.gnome.mutter.wayland.keybindings "$gnome_schema"; do
+        gsettings list-recursively "$schema" 2>/dev/null || true
+    done | grep -o "'<[^']*'" | tr -d "'" || true
+    while IFS= read -r path; do
+        [[ -n "$path" && "$path" != "$gnome_key" ]] || continue
+        binding="$(gsettings get "$gnome_schema.custom-keybinding:$path" binding 2>/dev/null)" || continue
+        binding="${binding#\'}"
+        printf '%s\n' "${binding%\'}"
+    done < <(gnome_paths)
+}
+free_shortcut() {
+    local taken="" one candidate
+    while IFS= read -r one; do
+        if [[ -n "$one" ]]; then taken="$taken$(accelerator "$one")"$'\n'; fi
+    done < <(taken_shortcuts)
+    for candidate in '<Control>space' '<Control><Alt>space' '<Super><Alt>d' '<Control><Alt>d'; do
+        grep -qxF -- "$(accelerator "$candidate")" <<< "$taken" || { printf '%s' "$candidate"; return; }
+    done
+}
+install_gnome_shortcut() {  # command
+    local schema="$gnome_schema.custom-keybinding:$gnome_key" binding="" paths=()
+    mapfile -t paths < <(gnome_paths)
+    if [[ " ${paths[*]} " == *" $gnome_key "* ]]; then  # installed before: the user's choice of keys stays
+        binding="$(gsettings get "$schema" binding)"; binding="${binding#\'}"; binding="${binding%\'}"
+    fi
+    [[ -n "$binding" ]] || binding="$(free_shortcut)"
+    recorded key gnome || printf 'key\tgnome\t\n' >> "$manifest"
+    gsettings set "$schema" name "'Sayline: toggle dictation'"
+    gsettings set "$schema" command "$(gnome_string "$1")"
+    gsettings set "$schema" binding "$(gnome_string "$binding")"
+    [[ " ${paths[*]} " == *" $gnome_key "* ]] || gnome_set_paths "${paths[@]}" "$gnome_key"
+    if [[ -n "$binding" ]]; then
+        say "Press $binding to dictate (change it in Settings, Keyboard, Custom Shortcuts)."
+        [[ "$binding" == '<Control>space' ]] || say "Ctrl+Space was already taken."
+    else say "No free shortcut was found: give 'Sayline: toggle dictation' one in Settings, Keyboard, Custom Shortcuts."; fi
+}
+uninstall_gnome_shortcut() {
+    local path paths=()
+    while IFS= read -r path; do
+        if [[ -n "$path" && "$path" != "$gnome_key" ]]; then paths+=("$path"); fi
+    done < <(gnome_paths)
+    if ((${#paths[@]})); then gnome_set_paths "${paths[@]}"
+    else gsettings reset "$gnome_schema" custom-keybindings; fi
+    gsettings reset-recursively "$gnome_schema.custom-keybinding:$gnome_key"
 }
 kreadconfig() {  # prints __absent when the key is not set
     if have kreadconfig6; then kreadconfig6 "$@" --default __absent; else echo __absent; fi
@@ -256,6 +358,11 @@ uninstall_desktop() {
                     fi
                 elif [[ -e "$path" ]]; then say "Left alone, changed since the install: $path"; fi ;;
             key)
+                if [[ $path == gnome ]]; then
+                    if have gsettings && uninstall_gnome_shortcut; then :
+                    else say "Could not remove the shortcut: delete 'Sayline: toggle dictation' in GNOME's Settings."; fi
+                    continue
+                fi
                 have kwriteconfig6 || continue
                 if [[ $path == kwinrc ]]; then set -- --file kwinrc --group Plugins --key sayline-shortcutEnabled
                 else
@@ -287,7 +394,40 @@ uninstall_desktop() {
     say "Removed Sayline's desktop integration. Transcripts, words and models are untouched."
 }
 
+# ---------------------------------------------------------------- setup
+setup() {
+    [[ -n "$self" && -f "$self" ]] || die "run --setup from the AppImage file itself."
+    case "${1:-}" in '' | --yes) ;; *) die "unknown option for --setup: $1" ;; esac
+    say "Setup does this, for your user only and without root:"
+    if have nemo-speech; then say "  1. speech engine: nemo-speech is already installed"
+    else say "  1. speech engine: download and run NVIDIA's installer, $speech_installer"; fi
+    say "  2. speech model:  nemo-speech pull nemotron-en (a large download, once)"
+    say "  3. language model for punctuation: 145 MB download, checksum verified"
+    say "  4. desktop integration for this file: menu entry, shortcut, clean-up timer (--install)"
+    if [[ ${1:-} != --yes ]]; then
+        local answer=""
+        printf 'Continue? [y/N] '
+        read -r answer || true
+        [[ "$answer" == [yY] || "$answer" == [yY][eE][sS] ]] || { say; say "Nothing was changed."; return 1; }
+    fi
+    if ! have nemo-speech; then
+        have curl || die "the installer of the speech engine needs curl."
+        script="$(mktemp)"
+        trap 'rm -f -- "${script:-}"' EXIT
+        curl --fail --location --proto '=https' --proto-redir '=https' -sS --output "$script" "$speech_installer" \
+            || die "the download of the speech engine installer failed."
+        sh "$script" || die "the speech engine installer failed."
+        rm -f -- "$script"; trap - EXIT
+        hash -r
+        have nemo-speech || die "the installer finished, but nemo-speech is not in PATH or ~/.local/bin."
+    fi
+    nemo-speech pull nemotron-en || die "nemo-speech could not download the speech model."
+    fetch_model
+    install_desktop
+}
+
 case "$1" in
+    --setup) setup "${2:-}" ;;
     --check) check ;;
     --fetch-model) fetch_model ;;
     --install) install_desktop ;;

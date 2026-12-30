@@ -1,5 +1,6 @@
 #include "words.h"
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <set>
 #include <sstream>
@@ -21,6 +22,18 @@ namespace sayline {
 namespace {
 constexpr int kLeft = 30, kRight = 3;  // words the model sees before and after
 std::string lower(std::string s) { for (char &c : s) if (c >= 'A' && c <= 'Z') c += 32; return s; }
+// Remove any of `marks` (UTF-8 strings) from the start or the end.
+std::string strip(std::string s, const std::vector<std::string> &marks, bool front) {
+    for (bool again = true; again && !s.empty();) {
+        again = false;
+        for (const auto &m : marks) {
+            if (s.size() < m.size() || s.compare(front ? 0 : s.size() - m.size(), m.size(), m) != 0) continue;
+            s.erase(front ? 0 : s.size() - m.size(), m.size());
+            again = true;
+        }
+    }
+    return s;
+}
 
 void lookup(const std::string &word, Phones &out) {
     static cst_lexicon *lexicon = cmu_lex_init();
@@ -75,7 +88,8 @@ std::vector<std::string> limitWords(const std::vector<std::string> &entries, int
     std::vector<std::string> out;
     for (const auto &w : entries) {
         if (w.empty() || std::find(out.begin(), out.end(), w) != out.end()) continue;
-        if (out.size() < kMaxListed && w.size() <= kMaxListedBytes) out.push_back(w);
+        const size_t most = w.find(" = ") == std::string::npos ? kMaxListedBytes : 2 * kMaxListedBytes + 3;
+        if (out.size() < kMaxListed && w.size() <= most) out.push_back(w);
         else if (ignored) ++*ignored;
     }
     return out;
@@ -88,6 +102,79 @@ std::vector<std::string> parseWordList(const std::string &text, int *ignored) {
         if (line.empty() || line[0] != '#') entries.push_back(line);
     }
     return limitWords(entries, ignored);
+}
+std::vector<std::string> listedWords(const std::vector<std::string> &entries, std::vector<Correction> *corrections) {
+    std::vector<std::string> names;
+    const auto add = [&](const std::string &w) {
+        if (std::find(names.begin(), names.end(), w) == names.end()) names.push_back(w);
+    };
+    for (const auto &entry : entries) {
+        const auto line = " " + joinWords(splitWords(entry)) + " ";
+        const auto at = line.find(" = ");
+        if (at == std::string::npos) { if (line.size() > 2) add(entry); continue; }
+        const auto heard = splitWords(lower(line.substr(0, at)));
+        const auto written = joinWords(splitWords(line.substr(at + 3)));
+        if (heard.empty() || heard.size() > kMaxHeardWords || written.empty()) continue;  // half a line
+        if (corrections) corrections->push_back({heard, written});
+        if (std::any_of(written.begin(), written.end(), [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }))
+            add(written);
+    }
+    return names;
+}
+std::string applyCorrections(const std::string &text, const std::vector<Correction> &corrections) {
+    static const std::vector<std::string> lead{"\"", "'", "“", "‘", "(", "[", "{", "«", "¿", "¡"};
+    static const std::vector<std::string> trail{".", ",", "!", "?", ";", ":", "\"", "'", "”", "’", ")", "]", "}", "»", "…"};
+    if (corrections.empty()) return text;
+    struct Word { size_t start, from, to, end; };  // the word is [start, end), without punctuation [from, to)
+    std::vector<Word> words;
+    for (size_t i = 0; i < text.size();) {
+        if (std::isspace((unsigned char)text[i])) { ++i; continue; }
+        size_t end = i;
+        while (end < text.size() && !std::isspace((unsigned char)text[end])) ++end;
+        const auto raw = text.substr(i, end - i);
+        const auto front = raw.size() - strip(raw, lead, true).size();
+        const auto bare = strip(raw.substr(front), trail, false);
+        words.push_back({i, i + front, i + front + bare.size(), end});
+        i = end;
+    }
+    const auto core = [&](size_t i) { return text.substr(words[i].from, words[i].to - words[i].from); };
+    std::string out;
+    size_t copied = 0;
+    for (size_t i = 0; i < words.size();) {
+        const Correction *best = nullptr;
+        std::string possessive;
+        for (const auto &c : corrections) {
+            const size_t n = c.heard.size();
+            if ((best && n <= best->heard.size()) || i + n > words.size()) continue;
+            size_t k = 0;
+            for (; k < n; ++k) {
+                const auto word = lower(core(i + k)), bare = k + 1 < n ? word : withoutPossessive(word);
+                if (word != c.heard[k] && bare != c.heard[k]) break;
+                // Punctuation or a line break between two words ends the phrase.
+                if (k && (words[i + k - 1].to != words[i + k - 1].end || words[i + k].from != words[i + k].start
+                          || text.find('\n', words[i + k - 1].end) < words[i + k].start)) break;
+            }
+            if (k < n) continue;
+            const auto last = core(i + n - 1);
+            best = &c;
+            possessive = lower(last) == c.heard[n - 1] ? "" : last.substr(withoutPossessive(last).size());
+        }
+        if (!best) { ++i; continue; }
+        auto written = best->written;
+        // Ordinary words take the capital of what was heard.
+        const auto isUpper = [](char c) { return c >= 'A' && c <= 'Z'; };
+        if (std::none_of(written.begin(), written.end(), isUpper) && isUpper(text[words[i].from])) capitalize(written);
+        const size_t last = i + best->heard.size() - 1;
+        out += text.substr(copied, words[i].from - copied) + written + possessive;
+        copied = words[last].to;
+        i = last + 1;
+    }
+    return out + text.substr(copied);
+}
+std::string applyCorrections(const std::string &text, const std::vector<std::string> &entries) {
+    std::vector<Correction> corrections;
+    listedWords(entries, &corrections);
+    return applyCorrections(text, corrections);
 }
 namespace { constexpr size_t kNameListBytes = 600; }
 bool nameListFits(const std::vector<std::string> &words) { return joinWords(words).size() + words.size() <= kNameListBytes; }
@@ -174,12 +261,20 @@ WordCorrector::Result WordCorrector::apply(const std::vector<std::string> &words
             continue;
         }
         const size_t end = i + size_t(c.length);
+        // "say line", "pipe wire": the name's own letters. Short ones are often two words ("in to").
+        const auto letters = lower(c.listed), said = lower(c.heard);
+        const auto closed = [](std::string s) { s.erase(std::remove(s.begin(), s.end(), ' '), s.end()); return s; };
+        if (c.length > 1 && closed(said).size() >= 6 && closed(said) == closed(letters) && said != letters) {
+            for (const auto &w : splitWords(c.listed)) r.words.push_back(w);
+            i = end;
+            continue;
+        }
         const auto key = lower(joinWords(r.words, r.words.size() > 8 ? r.words.size() - 8 : 0)) + "\n" + lower(c.heard) + "\n" + c.listed;
         auto it = m_decided.find(key);
         if (it == m_decided.end()) {
             if (int(end) + kRight > stable && !flush) { r.stable = int(r.words.size()); continue; }  // wait for more words
             // Only the capitals differ: keep lower case only if clearly right (Mark / mark).
-            const double need = lower(c.heard) == lower(c.listed) ? -caseMargin : margin;
+            const double need = lower(c.heard) == lower(c.listed) ? -caseMargin : c.distance <= nearDistance ? margin : farMargin;
             it = m_decided.emplace(key, gain(r.words, c, joinWords(words, end, end + size_t(kRight))) > need).first;
         }
         if (it->second) for (const auto &w : splitWords(c.listed)) r.words.push_back(w);

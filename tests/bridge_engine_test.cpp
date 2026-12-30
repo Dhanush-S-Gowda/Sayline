@@ -17,7 +17,9 @@ class MockWindow : public QObject {
     Q_PROPERTY(QRectF frameGeometry MEMBER frameGeometry)
     Q_PROPERTY(bool desktopWindow MEMBER desktopWindow)
     Q_PROPERTY(bool dock MEMBER dock)
+    Q_PROPERTY(QString caption MEMBER caption NOTIFY captionChanged)
 public:
+    QString caption;
     bool desktopWindow = false, dock = false;
     QByteArray resourceClass;
     QUuid internalId = QUuid::createUuid();
@@ -35,6 +37,7 @@ private:
 signals:
     void keepAboveChanged();
     void minimizedChanged();
+    void captionChanged();
 };
 class MockWorkspace : public QObject {
     Q_OBJECT
@@ -162,6 +165,35 @@ private slots:
         QCOMPARE(d.reports().last(), Desktop::as(d.shell));  // an ordinary window of the same class
         d.workspace.active = &shellPart; emit d.workspace.windowActivated(&shellPart);
         QCOMPARE(d.reports().last(), QString("none"));
+    }
+
+    void theWordsWindowIsOrdinaryAndNoApp_data() {
+        QTest::addColumn<bool>("late");
+        QTest::newRow("titled at once") << false;
+        QTest::newRow("titled later") << true;
+    }
+    void theWordsWindowIsOrdinaryAndNoApp() {
+        QFETCH(bool, late);
+        MockWindow words;
+        Desktop d;
+        QVERIFY(d.start(&d.editor, &d.editor));
+        words.pid = 1001;
+        words.caption = late ? QString() : QString("Sayline words");
+        QJSEngine::setObjectOwnership(&words, QJSEngine::CppOwnership);
+        d.workspace.windows << &words;
+        emit d.workspace.windowAdded(&words);
+        d.workspace.active = &words; emit d.workspace.windowActivated(&words);
+        if (late) {
+            words.caption = "Sayline words";
+            emit words.captionChanged();
+        }
+        QCOMPARE(d.workspace.active, &words);
+        QCOMPARE(d.reports().last(), QString("none"));
+        QVERIFY(!words.keepAbove() && !words.skipTaskbar && !words.skipSwitcher);
+        words.setMinimized(true);
+        QVERIFY(words.minimized());
+        d.workspace.active = &d.editor; emit d.workspace.windowActivated(&d.editor);
+        QCOMPARE(d.reports().last(), Desktop::as(d.editor));
     }
 
     void actualQtTypesAndSignals() {

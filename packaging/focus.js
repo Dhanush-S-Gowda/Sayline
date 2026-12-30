@@ -7,15 +7,21 @@ var watched = {};
 var lastUsed = null;  // the window in use before the notch
 var givingBack = false;
 var reported = null;  // the window id the app has
+var takenFrom = null;  // the own window the focus was last taken from
 function event(kind, details) {
     callDBus(owner, "/Sayline", "org.sayline.Sayline", "BridgeEvent", kind, details, token, function() {});
 }
-function isOverlay(window) {
+function isOwn(window) {
     if (!window) return false;
     if (Number(window.pid) === appPid) return true;
     var name = String(window.resourceClass).toLowerCase();
     return name === "org.sayline.sayline" || name === "sayline";
 }
+// The words window is an ordinary window of the app, known by its title.
+function isWords(window) {
+    return isOwn(window) && String(window.caption).indexOf("Sayline words") === 0;
+}
+function isOverlay(window) { return isOwn(window) && !isWords(window); }
 function enforceOverlay(window) {
     window.keepAbove = true;
     window.minimized = false;
@@ -34,8 +40,9 @@ function findWindow(id) {
     return null;
 }
 function placeOverlay(window, targetId) {
-    // The surface can disappear while this asynchronous D-Bus call is pending.
-    if (!findWindow(String(window.internalId))) return;
+    // The surface can disappear while this asynchronous D-Bus call is pending,
+    // or turn out to be the words window.
+    if (!findWindow(String(window.internalId)) || !isOverlay(window)) return;
     var target = findWindow(targetId);
     if (!target || isOverlay(target)) target = workspace.activeWindow;
     if (!target || isOverlay(target)) target = window;
@@ -66,10 +73,13 @@ function configureOverlay(window) {
                 catch (error) { event("error", "Overlay placement: " + String(error)); }
             });
             if (window.minimizedChanged) window.minimizedChanged.connect(function() {
-                if (window.minimized) window.minimized = false;
+                if (window.minimized && isOverlay(window)) window.minimized = false;
             });
             if (window.keepAboveChanged) window.keepAboveChanged.connect(function() {
-                if (!window.keepAbove) window.keepAbove = true;
+                if (!window.keepAbove && isOverlay(window)) window.keepAbove = true;
+            });
+            if (window.captionChanged) window.captionChanged.connect(function() {
+                if (isWords(window)) release(window);
             });
             event("overlay_configured", JSON.stringify({pid: Number(window.pid),
                   window: id, resourceClass: String(window.resourceClass), keepAbove: window.keepAbove}));
@@ -78,9 +88,29 @@ function configureOverlay(window) {
         event("error", "Overlay configuration: " + String(error));
     }
 }
+// Its title came late, after it was taken for the notch: make it ordinary again.
+function release(window) {
+    try {
+        window.keepAbove = false;
+        window.skipTaskbar = false;
+        window.skipPager = false;
+        window.skipSwitcher = false;
+        if (workspace.currentDesktop) window.desktops = [workspace.currentDesktop];
+        if ("noBorder" in window) window.noBorder = false;
+        if ("skipsCloseAnimation" in window) window.skipsCloseAnimation = false;
+        if (takenFrom === window) {
+            takenFrom = null;
+            workspace.activeWindow = window;
+        }
+        if (workspace.activeWindow === window) reportFocus(window);
+    } catch (error) {
+        event("error", "Words window: " + String(error));
+    }
+}
 // The desktop, panels and the like take no pasted text: they count as no app.
+// Neither does the words window: a dictation must not end up in the list.
 function appId(window) {
-    var app = window && !(window.desktopWindow || window.dock || window.splash || window.onScreenDisplay
+    var app = window && !(isWords(window) || window.desktopWindow || window.dock || window.splash || window.onScreenDisplay
                           || window.notification || window.criticalNotification);
     return app ? String(window.internalId) : "";
 }
@@ -90,7 +120,7 @@ function sendFocus(window) {
              reported, reported ? String(window.resourceClass) : "", token, function() {});
 }
 function reportFocus(window) {
-    if (isOverlay(window)) { giveFocusBack(lastUsed); return; }
+    if (isOverlay(window)) { takenFrom = window; giveFocusBack(lastUsed); return; }
     if (window) lastUsed = window;
     sendFocus(window);
 }

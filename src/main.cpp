@@ -1,47 +1,61 @@
 #include "controller.h"
+#include "desktop.h"
 #include "runtime.h"
+#include "wordlist.h"
 #include <QCommandLineParser>
-#include <QDBusConnection>
-#include <QDBusInterface>
-#include <QDBusMessage>
 #include <QGuiApplication>
 #include <QIcon>
-#include <QMetaProperty>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
 #include <QQuickStyle>
-#include <QScreen>
-#include <QSocketNotifier>
 #include <QTimer>
-#include <csignal>
-#include <sys/signalfd.h>
-#include <unistd.h>
+#ifdef Q_OS_LINUX
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusMessage>
+#else
+#include <QDir>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QLockFile>
+#include <QThread>
+#endif
 
-// The surface is larger than what is drawn: only root.inputRect takes clicks.
-// On Wayland a window mask sets the input region and nothing else. Elsewhere it
-// also clips painting, so it is left alone there.
-class InputMask : public QObject {
-    Q_OBJECT
-public:
-    explicit InputMask(QQuickWindow *window) : QObject(window), m_window(window) {
-        const int index = window->metaObject()->indexOfProperty("inputRect");
-        if (index < 0 || !QGuiApplication::platformName().startsWith("wayland")) return;
-        const auto property = window->metaObject()->property(index);
-        connect(window, property.notifySignal(), this, metaObject()->method(metaObject()->indexOfSlot("apply()")));
-        connect(window, &QWindow::visibleChanged, this, &InputMask::apply);
-        apply();
+#ifndef Q_OS_LINUX
+// One Sayline at a time: later ones hand their request to the first and end.
+static QString instanceName() { return "sayline-" + QString::number(qHash(QDir::homePath(), 0)); }
+static bool askRunning(const QByteArray &request) {
+    QLocalSocket socket;
+    for (int attempt = 0; attempt < 20; ++attempt) {  // it may only just be starting
+        socket.connectToServer(instanceName());
+        if (socket.waitForConnected(250)) {
+            socket.write(request);
+            socket.waitForBytesWritten(1000);
+            socket.disconnectFromServer();
+            return true;
+        }
+        QThread::msleep(100);
     }
-public slots:
-    void apply() {
-        const auto rect = m_window->property("inputRect").toRectF().toAlignedRect();
-        // An empty mask would mean "everything"; a region off the surface means nothing.
-        m_window->setMask(rect.isEmpty() ? QRegion(-1, -1, 1, 1) : QRegion(rect));
-        m_window->requestUpdate();  // the region takes effect with the next frame
-    }
-private:
-    QQuickWindow *m_window;
-};
+    return false;
+}
+static void serve(QLocalServer &server, Controller &controller) {
+    server.setSocketOptions(QLocalServer::UserAccessOption);
+    QLocalServer::removeServer(instanceName());  // left by a crash
+    if (!server.listen(instanceName())) runtimeEvent("instance.unreachable");
+    QObject::connect(&server, &QLocalServer::newConnection, &controller, [&server, &controller] {
+        while (auto *socket = server.nextPendingConnection()) {
+            QObject::connect(socket, &QLocalSocket::disconnected, &controller, [socket, &controller] {
+                const auto request = socket->readAll();
+                if (request == "Toggle") controller.Toggle();
+                else if (request == "Words") controller.Words();
+                else if (request == "Quit") controller.Quit();
+                socket->deleteLater();
+            });
+        }
+    });
+}
+#endif
 
 int main(int argc, char **argv) {
     // Timer-driven retention must not initialize a GUI, microphone, or model.
@@ -61,11 +75,7 @@ int main(int argc, char **argv) {
         if (!setPasteSetting(value, &error)) { fprintf(stderr, "%s\n", qPrintable(error)); return 1; }
         return 0;
     }
-    // Route process termination into the Qt event loop so owned children are reaped.
-    sigset_t mask;
-    sigemptyset(&mask); sigaddset(&mask, SIGTERM); sigaddset(&mask, SIGINT);
-    sigprocmask(SIG_BLOCK, &mask, nullptr);
-    const int signalFd = signalfd(-1, &mask, SFD_NONBLOCK | SFD_CLOEXEC);
+    desktop::beforeApplication();
     QGuiApplication app(argc, argv);
     app.setOrganizationName("Sayline");
     app.setApplicationName("sayline");
@@ -74,12 +84,13 @@ int main(int argc, char **argv) {
     app.setWindowIcon(QIcon(":/sayline-icon.ico"));
     app.setQuitOnLastWindowClosed(false);
     QCommandLineParser parser;
-    parser.setApplicationDescription("Sayline: local dictation for Fedora KDE Wayland");
+    parser.setApplicationDescription("Sayline: local dictation");
     parser.addHelpOption();
     parser.addOption({"migrate-state", "Move previous-version logs and sessions to Sayline's state directory."});
     parser.addOption({"prune-history", "Remove session files older than 24 hours and exit."});
     parser.addOption({"paste", "auto: paste the text (needs ydotool). never: only copy it. Saves and exits.", "mode"});
     parser.addOption({"toggle", "Toggle the overlay and microphone (also starts the app)."});
+    parser.addOption({"words", "Open the words window (also starts the app)."});
     parser.addOption({"quit", "Stop the running app and its owned speech process."});
     parser.addOption({"background", "Start hidden for D-Bus shortcut activation."});
     parser.addOption({"preview", "Show only the overlay; do not record, type, or start the model."});
@@ -88,12 +99,14 @@ int main(int argc, char **argv) {
     const bool preview = parser.isSet("preview") || parser.isSet("smoke-test");
     // A running Sayline's KWin script would take the preview for its own window.
     if (preview) app.setDesktopFileName("org.sayline.Preview");
+    const char *request = parser.isSet("quit") ? "Quit" : parser.isSet("words") ? "Words" : "Toggle";
+#ifdef Q_OS_LINUX
     auto bus = QDBusConnection::sessionBus();
     if (!preview) {
         if (!bus.isConnected()) { qCritical("A session D-Bus connection is required."); return 1; }
         if (!bus.registerService("org.sayline.Sayline")) {
             QDBusInterface running("org.sayline.Sayline", "/Sayline", "org.sayline.Sayline", bus);
-            auto result = running.call(parser.isSet("quit") ? "Quit" : "Toggle");
+            auto result = running.call(request);
             if (result.type() == QDBusMessage::ErrorMessage) {
                 qCritical().noquote() << result.errorMessage(); return 1;
             }
@@ -101,21 +114,34 @@ int main(int argc, char **argv) {
         }
         if (parser.isSet("quit")) return 0;
     }
+#else
+    QLockFile lock(QDir::temp().filePath(instanceName() + ".lock"));
+    lock.setStaleLockTime(0);
+    if (!preview) {
+        if (!lock.tryLock()) return askRunning(request) ? 0 : 1;
+        if (parser.isSet("quit")) return 0;
+    }
+#endif
     if (!preview) initializeRuntimeLog();
     Controller controller;
+#ifdef Q_OS_LINUX
     if (!preview && !bus.registerObject("/Sayline", &controller, QDBusConnection::ExportAllSlots)) {
         qCritical("Cannot register the dictation control object."); return 1;
     }
+#else
+    QLocalServer server;
+    if (!preview) serve(server, controller);
+#endif
     QQuickWindow::setDefaultAlphaBuffer(true);
+    WordList words(Controller::wordsFile(!preview));  // outlives the windows that show it
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("dictation", &controller);
     engine.rootContext()->setContextProperty("previewMode", preview);
+    engine.rootContext()->setContextProperty("words", &words);
     engine.load(QUrl("qrc:/qml/Main.qml"));
     if (engine.rootObjects().isEmpty()) return 1;
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
     if (!window) return 1;
-    // Qt's xdg-shell mapping disables keyboard focus for this flag.
-    window->setFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
     QObject::connect(window, &QWindow::visibleChanged, &controller, [window](bool visible) {
         runtimeEvent("overlay.visibility", {{"visible", visible}, {"state", int(window->windowState())}});
     });
@@ -123,30 +149,24 @@ int main(int argc, char **argv) {
         runtimeEvent("overlay.window_state", {{"state", int(state)}});
         if (state == Qt::WindowMinimized && controller.stage() != "hidden") window->setWindowState(Qt::WindowNoState);
     });
-    if (auto *screen = app.primaryScreen()) {
-        const auto area = screen->availableGeometry();
-        window->setPosition(area.x() + (area.width() - window->width()) / 2, area.y());
-    }
-    new InputMask(window);
+    desktop::setupNotch(window);
+    engine.load(QUrl("qrc:/qml/WordsWindow.qml"));
+    auto *wordsWindow = engine.rootObjects().constLast();
+    if (wordsWindow->objectName() != "wordsWindow") return 1;
+    QObject::connect(&controller, &Controller::wordsRequested, wordsWindow, [wordsWindow] {
+        QMetaObject::invokeMethod(wordsWindow, "open");
+    });
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &controller, &Controller::shutdown);
-    std::unique_ptr<QSocketNotifier> signalNotifier;
-    if (signalFd >= 0) {
-        signalNotifier = std::make_unique<QSocketNotifier>(signalFd, QSocketNotifier::Read);
-        QObject::connect(signalNotifier.get(), &QSocketNotifier::activated, &controller, [&controller, signalFd] {
-            signalfd_siginfo info{};
-            if (read(signalFd, &info, sizeof(info)) == sizeof(info)) controller.Quit();
-        });
-    }
+    desktop::onTerminate(&controller, [&controller] { controller.Quit(); });
     if (!preview) {
         controller.initializeFocusBridge();
+        desktop::globalShortcut(&controller, [&controller] { controller.Toggle(); });
         // Give the focus bridge time to report the target before recording begins.
-        if (!parser.isSet("background")) QTimer::singleShot(200, &controller, &Controller::Toggle);
+        if (parser.isSet("words")) controller.EditWords();
+        else if (!parser.isSet("background")) QTimer::singleShot(200, &controller, &Controller::Toggle);
     }
     if (parser.isSet("smoke-test")) QTimer::singleShot(700, &app, &QCoreApplication::quit);
     const int result = app.exec();
     runtimeEvent("application.exit", {{"code", result}});
-    if (signalFd >= 0) close(signalFd);
     return result;
 }
-
-#include "main.moc"

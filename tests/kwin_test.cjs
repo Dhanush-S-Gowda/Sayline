@@ -153,7 +153,8 @@ function desktop({active = null, target = '', async = false}) {
     });
     flush();
     const reports = () => calls.filter(c => c[3] === 'Focus').map(c => [String(c[4]), String(c[5])]);
-    return {w, calls, sets, reports,
+    const open = (name, window) => { w[name] = window; windows.push(window); added.emit(window); flush(); return window; };
+    return {w, calls, sets, reports, open, flush,
         last: () => reports().at(-1),
         use: name => { activate(w[name]); flush(); },
         close: name => { windows.splice(windows.indexOf(w[name]), 1); removed.emit(w[name]); flush(); },
@@ -246,6 +247,45 @@ check('notch activated after the last used window closed: no app', async => {
     d.use('notch');
     assert(!d.sets.includes('browser'), 'a closed window was activated');
     assert.deepEqual(d.last(), none);
+});
+// The words window: an ordinary window of the app, never the notch and never a target.
+const wordsSurface = caption => ({internalId: 'words', resourceClass: 'org.sayline.Sayline', caption,
+    desktopWindow: false, dock: false, frameGeometry: {x: 40, y: 50, width: 420, height: 520},
+    captionChanged: signal()});
+const untouched = (window, label) => {
+    assert(!window.keepAbove && !window.skipTaskbar && !window.skipSwitcher && !window.skipPager, `${label}: kept above or hidden`);
+    assert.deepEqual([window.frameGeometry.x, window.frameGeometry.y], [40, 50], `${label}: moved`);
+};
+check('the words window stays ordinary, is no app while active, then apps are as usual', async => {
+    const d = desktop({active: 'browser', target: 'browser', async});
+    const words = d.open('words', wordsSurface('Sayline words'));
+    d.use('words');
+    untouched(words, 'words');
+    assert.deepEqual(d.last(), none);
+    assert.deepEqual(d.sets, [], 'the focus was taken from the words window');
+    d.use('notch');  // the window used before the notch is the words window
+    assert.equal(d.current(), 'words');
+    assert.deepEqual(d.last(), none);
+    d.close('words');
+    d.use('editor');
+    assert.deepEqual(d.last(), ['editor', 'dev.zed.Zed']);
+});
+check('a title set after the window was added', async => {
+    const d = desktop({active: 'browser', target: 'browser', async});
+    const words = d.open('words', wordsSurface(''));
+    d.use('editor');
+    d.use('words');  // still taken for the notch
+    words.frameGeometry = {x: 40, y: 50, width: 420, height: 520};
+    words.caption = 'Sayline words';
+    words.captionChanged.emit();
+    d.flush();
+    assert(!words.keepAbove && !words.skipTaskbar && !words.skipSwitcher && !words.skipPager, 'still the notch');
+    assert.equal(d.current(), 'words', 'the focus is given back to it');
+    assert.deepEqual(d.last(), none);
+    words.minimized = true;
+    d.use('browser');
+    assert.equal(words.minimized, true);
+    assert.equal(words.keepAbove, false);
 });
 const broken = [];
 for (const [name, body] of cases) {

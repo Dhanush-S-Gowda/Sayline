@@ -618,6 +618,31 @@ static void listFormat(const std::string &model) {
 
 // Short dictations where the punctuation is beyond dispute. Each case states
 // the substrings a correct result must contain ('^' anchors the start, '$' the end).
+// "saline = Sayline" is always applied, however the words arrive.
+static void corrected(const std::string &model) {
+    LiveFormatter f(model, {"saline = Sayline", "array line = Sayline"}, cores(2));
+    for (const char *text : {"we use saline at work", "the array line app is fast", "Saline is what I built"}) {
+        for (const auto &out : {whole(f, text), wordByWord(f, text, [](const std::string &s) {
+                 return applyCorrections(s, Words{"saline = Sayline", "array line = Sayline"}); })}) {
+            CHECK_MSG(out.find("Sayline") != std::string::npos, out);
+            CHECK_MSG(out.find("aline") == std::string::npos && out.find("rray") == std::string::npos, out);
+        }
+    }
+}
+
+// A list number needs a list: "two" alone, or "one" without punctuation before it, stays.
+static void numbers(const std::string &model) {
+    LiveFormatter f(model, {"Sayline"}, cores(2));
+    for (const char *text : {"the meeting is at two bring your laptop", "I handed it to two people",
+                             "we moved from speech to text two a new pipeline"}) {
+        const auto out = whole(f, text);
+        CHECK_MSG(out.find("2.") == std::string::npos, out);
+    }
+    // The name split in two is the name, whatever the model thinks.
+    const auto out = whole(f, "we are building say line for linux");
+    CHECK_MSG(out.find("Sayline") != std::string::npos, out);
+}
+
 static void quality(const std::string &model) {
     struct Case { const char *in; Words want; };
     const std::vector<Case> cases{
@@ -658,7 +683,7 @@ static void quality(const std::string &model) {
 int main(int argc, char **argv) {
     const std::map<std::string, void (*)(const std::string &)> suites{
         {"invariant", invariant}, {"incremental", incremental}, {"revisions", revisions}, {"edges", edges},
-        {"sessions", sessions}, {"determinism", determinism}, {"long", longText}, {"listed", listed}, {"quality", quality}, {"commands", commands}, {"fulllist", fullList},
+        {"sessions", sessions}, {"corrected", corrected}, {"numbers", numbers}, {"determinism", determinism}, {"long", longText}, {"listed", listed}, {"quality", quality}, {"commands", commands}, {"fulllist", fullList},
         {"random", randomWords}, {"heardlisted", heardListed}, {"unused", unusedEntries}, {"listitems", listItems}, {"listformat", listFormat}};
     const auto it = argc == 2 ? suites.find(argv[1]) : suites.end();
     if (it == suites.end()) { std::cerr << "usage: engine_model_test SUITE" << std::endl; return 2; }

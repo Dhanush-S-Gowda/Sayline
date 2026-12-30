@@ -14,6 +14,7 @@
 #include <QScreen>
 #include <QTextDocumentFragment>
 #include "common/sandbox.h"
+#include "wordlist.h"
 
 // --- nothing may be loaded because of transcript text -------------------
 static QStringList g_loads;
@@ -169,6 +170,55 @@ struct Window {
         QCoreApplication::sendEvent(window, &e);
         QTest::qWait(20);
     }
+};
+
+// qml/WordsWindow.qml over a real WordList on a file in the box.
+struct Words {
+    QString path = Sandbox::instance().path("words-window.txt");
+    std::unique_ptr<WordList> list;
+    std::unique_ptr<QQmlApplicationEngine> engine;
+    QQuickWindow *window = nullptr;
+
+    explicit Words(const QByteArray &data = "# mine\nSayline\nsaline = Sayline\n") {
+        Sandbox::instance().write("words-window.txt", data);
+        list = std::make_unique<WordList>(path);
+        engine = std::make_unique<QQmlApplicationEngine>();
+        QObject::connect(engine.get(), &QQmlEngine::warnings, engine.get(), [](const QList<QQmlError> &w) {
+            for (const auto &e : w) g_warnings << e.toString();
+        });
+        engine->rootContext()->setContextProperty("words", list.get());
+        engine->load(QUrl::fromLocalFile(SAYLINE_SOURCE_DIR "/qml/WordsWindow.qml"));
+        if (!engine->rootObjects().isEmpty()) window = qobject_cast<QQuickWindow *>(engine->rootObjects().first());
+    }
+    ~Words() { engine.reset(); }
+    bool open() {
+        if (!window || !QMetaObject::invokeMethod(window, "open")) return false;
+        return QTest::qWaitForWindowActive(window);
+    }
+    QList<QQuickItem *> all(const QString &name) const {
+        QList<QQuickItem *> out;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (item->objectName() == name && item->isVisible()) out << item;
+            for (auto *child : item->childItems()) walk(child);
+        };
+        walk(window->contentItem());
+        std::sort(out.begin(), out.end(), [](QQuickItem *a, QQuickItem *b) {
+            return a->mapToScene({}).y() < b->mapToScene({}).y();
+        });
+        return out;
+    }
+    QQuickItem *find(const char *name) const { return all(name).value(0); }
+    QString textOf(const char *name) const { return find(name) ? find(name)->property("text").toString() : QString(); }
+    void click(QQuickItem *item) const {
+        QTest::qWait(30);  // rows are laid out on the next frame
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          item->mapToScene({item->width() / 2, item->height() / 2}).toPoint());
+        QTest::qWait(30);
+    }
+    void key(Qt::Key key, Qt::KeyboardModifiers modifiers = {}) const { QTest::keyClick(window, key, modifiers); }
+    void type(const QString &text) const { for (const QChar c : text) QTest::keyClick(window, c.toLatin1()); }
+    bool focused(const char *name) const { return find(name) && window->activeFocusItem() == find(name); }
+    QByteArray file() const { return Sandbox::instance().read("words-window.txt"); }
 };
 
 // Nothing real is ever opened.
@@ -890,6 +940,142 @@ private slots:
         QVERIFY(!w.text->property("text").toString().contains("REAL SECRET"));
         QCOMPARE(w.model.toggles, 0);
         QCOMPARE(w.model.reads, 0);
+    }
+    void theWordsWindowIsOrdinaryAndHiddenAtStart() {
+        Words w;
+        QVERIFY(w.window);
+        QVERIFY(!w.window->isVisible());
+        QCOMPARE(w.window->title(), QString("Sayline words"));
+        QCOMPARE(w.window->objectName(), QString("wordsWindow"));
+        QVERIFY(!w.window->flags().testFlag(Qt::WindowDoesNotAcceptFocus));
+        QVERIFY(!w.window->flags().testFlag(Qt::WindowStaysOnTopHint));
+        QVERIFY(w.open());
+        QVERIFY(w.focused("wordField"));
+        QCOMPARE(w.all("wordRow").size(), 2);
+        QCOMPARE(w.textOf("countText"), QString("2 of 200"));
+        QVERIFY(!w.find("emptyState"));
+    }
+    void wordsAreAddedByKeyboardAndButton() {
+        Words w({});
+        QVERIFY(w.open());
+        QVERIFY(w.find("emptyState"));
+        w.type("Qt");
+        w.key(Qt::Key_Return);
+        QCOMPARE(w.file(), QByteArray("Qt\n"));
+        QVERIFY(w.focused("wordField"));
+        QCOMPARE(w.textOf("wordField"), QString());
+        w.type("KWin");
+        w.key(Qt::Key_Tab);
+        QVERIFY(w.focused("heardField"));
+        w.type("quin");
+        w.key(Qt::Key_Return);
+        QCOMPARE(w.file(), QByteArray("Qt\nquin = KWin\n"));
+        QVERIFY(w.focused("wordField"));
+        w.type("KDE");
+        w.click(w.find("addButton"));
+        QCOMPARE(w.file(), QByteArray("Qt\nquin = KWin\nKDE\n"));
+        QCOMPARE(w.textOf("countText"), QString("3 of 200"));
+        QVERIFY(!w.find("emptyState"));
+    }
+    void anErrorIsShownAndTheTextKept() {
+        Words w;
+        QVERIFY(w.open());
+        QVERIFY(!w.find("errorText"));
+        w.type("Sayline");
+        w.key(Qt::Key_Return);
+        QVERIFY(w.textOf("errorText").contains("already listed"));
+        QCOMPARE(w.textOf("wordField"), QString("Sayline"));
+        w.type("x");
+        QVERIFY(!w.find("errorText"));
+    }
+    void aRowIsEditedInPlace() {
+        Words w;
+        QVERIFY(w.open());
+        w.click(w.all("wordRow").at(1));
+        QVERIFY(w.focused("editWord"));
+        QCOMPARE(w.textOf("editHeard"), QString("saline"));
+        w.key(Qt::Key_A, Qt::ControlModifier);
+        w.type("SayLine");
+        w.key(Qt::Key_Return);
+        QCOMPARE(w.file(), QByteArray("# mine\nSayline\nsaline = SayLine\n"));
+        QVERIFY(!w.find("editWord"));
+        w.click(w.all("wordRow").at(0));
+        w.type("s");
+        w.key(Qt::Key_Escape);  // cancels the edit, not the window
+        QVERIFY(w.window->isVisible());
+        QVERIFY(!w.find("editWord"));
+        QCOMPARE(w.file(), QByteArray("# mine\nSayline\nsaline = SayLine\n"));
+    }
+    void removingCanBeUndone() {
+        Words w;
+        QVERIFY(w.open());
+        QVERIFY(!w.find("undoButton"));
+        QTest::qWait(30);
+        w.click(w.all("removeButton").at(0));
+        QCOMPARE(w.file(), QByteArray("# mine\nsaline = Sayline\n"));
+        QVERIFY(w.textOf("removedText").contains("Sayline"));
+        w.click(w.find("undoButton"));
+        QCOMPARE(w.file(), QByteArray("# mine\nSayline\nsaline = Sayline\n"));
+        QVERIFY(!w.find("undoButton"));
+    }
+    void theListWorksWithTheKeyboard() {
+        Words w;
+        QVERIFY(w.open());
+        for (int i = 0; i < 3; ++i) w.key(Qt::Key_Tab);
+        QVERIFY(w.find("wordList")->hasActiveFocus());
+        w.key(Qt::Key_Down);
+        w.key(Qt::Key_Return);
+        QVERIFY(w.focused("editWord"));
+        QCOMPARE(w.textOf("editHeard"), QString("saline"));
+        w.key(Qt::Key_Escape);
+        QVERIFY(w.find("wordList")->hasActiveFocus());
+        w.key(Qt::Key_Delete);
+        QCOMPARE(w.file(), QByteArray("# mine\nSayline\n"));
+        w.key(Qt::Key_Escape);
+        QVERIFY(!w.window->isVisible());
+    }
+    void screenshot() {
+        const auto to = qEnvironmentVariable("SAYLINE_SHOTS");
+        if (to.isEmpty()) QSKIP("SAYLINE_SHOTS is not set");
+        Words w("# mine\nSayline\nsaline = Sayline\nsay line = Sayline\nNemotron\nKWin\nPipeWire\n");
+        QVERIFY(w.open());
+        QTest::qWait(100);
+        QVERIFY(w.window->grabWindow().save(to + "/words.png"));
+        w.click(w.all("removeButton").at(5));
+        w.click(w.all("wordRow").at(1));
+        w.type("x");
+        w.key(Qt::Key_Return);
+        w.click(w.all("wordRow").at(2));
+        QTest::qWait(100);
+        QVERIFY(w.window->grabWindow().save(to + "/words-editing.png"));
+        Words empty({});
+        QVERIFY(empty.open());
+        QTest::qWait(100);
+        QVERIFY(empty.window->grabWindow().save(to + "/words-empty.png"));
+    }
+    void openingAgainReadsTheFileAndTextIsPlain() {
+        Words w;
+        QVERIFY(w.open());
+        w.key(Qt::Key_Escape);
+        QVERIFY(!w.window->isVisible());
+        Sandbox::instance().write("words-window.txt", "<b>bold</b>\n");
+        QVERIFY(w.open());
+        QCOMPARE(w.all("wordRow").size(), 1);
+        QCOMPARE(w.textOf("rowWord"), QString("<b>bold</b>"));
+        QCOMPARE(w.find("rowWord")->property("textFormat").toInt(), int(Qt::PlainText));
+    }
+    void aLongListKeepsItsPlace() {
+        QByteArray data;
+        for (int i = 0; i < 60; ++i) data += "word " + QByteArray::number(i) + '\n';
+        Words w(data);
+        QVERIFY(w.open());
+        auto *view = w.find("wordList");
+        view->setProperty("contentY", 400);
+        QTest::qWait(50);
+        const double at = view->property("contentY").toDouble();
+        w.click(w.all("removeButton").at(15));
+        QCOMPARE(w.list->entries().size(), 59);
+        QVERIFY(std::abs(view->property("contentY").toDouble() - at) < 2);
     }
 };
 

@@ -4,7 +4,6 @@
 #include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QAudioFormat>
-#include <QDBusContext>
 #include <QElapsedTimer>
 #include <QDateTime>
 #include <QNetworkAccessManager>
@@ -14,11 +13,12 @@
 #include <QTimer>
 #include <QWebSocket>
 #include <memory>
+#include "desktop.h"
 #include "transcript.h"
 #include "clipboardwriter.h"
 #include "formatterworker.h"
 
-class Controller : public QObject, protected QDBusContext {
+class Controller : public QObject, protected BusContext {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "org.sayline.Sayline")
     Q_PROPERTY(QString stage READ stage NOTIFY changed)
@@ -41,11 +41,14 @@ public:
     QString transcript() const;  // formatted and pending as one string
     double level() const { return m_level; }
     int elapsed() const { return m_elapsed; }
-    void initializeFocusBridge();
+    void initializeFocusBridge();  // does nothing off KDE
     void shutdown();
     // For the window only. Not a slot: slots are exported on D-Bus.
     Q_INVOKABLE void EditWords();
+    // The user's words file. `create` makes the default one if it is missing.
+    static QString wordsFile(bool create = true);
 public slots:
+    void Words();  // opens the words window
     void Toggle();
     void ToggleOnWindow(const QString &windowId);
     QString PlacementTarget() const;
@@ -55,6 +58,7 @@ public slots:
 signals:
     void changed();
     void shortcutSoundRequested();
+    void wordsRequested();
 private:
     friend class ControllerTest;
     // The numbers are logged: add new phases at the end.
@@ -89,7 +93,10 @@ private:
     void stopFormatter();
     void feedFormatter();
     void publishText(const QString &text);
+    // The recogniser's text with the user's corrections, for when the model has no say.
+    QString corrected(const QString &text) const;
     void sendPasteKeys();
+    void release();  // idle: free the models, keep running
     void endSession(const QString &status);
     void saveHistory();
     void beginExit();
@@ -98,6 +105,8 @@ private:
     std::unique_ptr<QAudioOutput> m_soundOutput;
     std::unique_ptr<QMediaPlayer> m_soundPlayer;
     Phase m_phase = Idle;
+    const bool m_kde = desktop::kde();
+    bool m_releasing = false;
     bool m_shown = false, m_ready = false, m_probePending = false;
     bool m_restart = false, m_injecting = false;
     bool m_paste = true;  // the user's setting, read at every session start

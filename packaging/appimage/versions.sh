@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC2034
 # Every download of the build: version, address, SHA-256. Sourced by build.sh.
 # Qt 6.8.3 is the newest open-source release of the 6.8 long-term support line.
 QT_VERSION=6.8.3
@@ -19,6 +20,7 @@ qtshadertools.7z $q.addons.qtshadertools.linux_gcc_64/${v}qtshadertools-$s 47690
 cmake.tar.gz https://github.com/Kitware/CMake/releases/download/v3.31.9/cmake-3.31.9-linux-x86_64.tar.gz 312d78e0b7c5c9b4a97a87a46c3e525aa84895fe8135c238c4616bba73dc9518
 llama.tar.gz https://github.com/ggml-org/llama.cpp/archive/refs/tags/b13759.tar.gz 4922a3461dc483466ccba950cdf961457a45e0c960b95571c36643ed0278b321
 flite.tar.gz https://github.com/festvox/flite/archive/6c9f20dc915b17f5619340069889db0aa007fcdc.tar.gz 5d23a2c6248568708aff4996015baed49f02ccc2ec4de17de3b9e13b95491ce6
+wl-clipboard.tar.gz https://github.com/bugaevc/wl-clipboard/archive/refs/tags/v2.3.0.tar.gz b4dc560973f0cd74e02f817ffa2fd44ba645a4f1ea94b7b9614dacc9f895f402
 runtime-x86_64 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 runtime-LICENSE https://raw.githubusercontent.com/AppImage/type2-runtime/20251108/LICENSE aa154fc9070614bbe7921f89db11efd1dba7a1f3a41685958110e2230f9c0ca1
 icu-LICENSE https://raw.githubusercontent.com/unicode-org/icu/release-73-2/icu4c/LICENSE f3005e195ff74d8812cc1f182a1c446fab678d70a10e3dada497585befee5416

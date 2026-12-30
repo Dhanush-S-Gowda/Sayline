@@ -21,8 +21,19 @@ image_of() {
         *) echo "unknown distribution: $1" >&2; return 1 ;;
     esac
 }
-# full: Plasma 6 is packaged. refuse: only Plasma 5. none: no glibc.
-plasma_of() { case "$1" in ubuntu-24.04 | debian-12) echo refuse ;; alpine) echo none ;; *) echo full ;; esac; }
+# full: Plasma 6 is packaged, the KDE session is tried too. none: only the X11 test.
+plasma_of() { case "$1" in ubuntu-24.04 | debian-12 | alpine) echo none ;; *) echo full ;; esac; }
+x11_packages() {
+    case "$distro" in
+        fedora-*) echo xorg-x11-server-Xvfb ImageMagick xclip pulseaudio dbus-daemon dconf gnome-settings-daemon \
+            gsettings-desktop-schemas glib2 mesa-dri-drivers python3 procps-ng findutils diffutils dejavu-sans-fonts ;;
+        ubuntu-* | debian-*) echo xvfb xauth imagemagick xclip pulseaudio dbus dconf-gsettings-backend dconf-service \
+            gnome-settings-daemon-common gsettings-desktop-schemas libglib2.0-bin libgl1-mesa-dri python3 procps fonts-dejavu-core ;;
+        arch) echo xorg-server-xvfb imagemagick xclip pulseaudio dbus dconf gnome-settings-daemon mesa python procps-ng ttf-dejavu diffutils ;;
+        tumbleweed) echo xorg-x11-server-Xvfb ImageMagick xclip pulseaudio-daemon dbus-1-daemon dconf gnome-settings-daemon \
+            gsettings-desktop-schemas glib2-tools Mesa-dri python3 procps findutils diffutils dejavu-fonts ;;
+    esac
+}
 
 as_root() { docker exec -u 0 "$container" sh -c "$1"; }
 as_user() { docker exec -u 1000:1000 "$container" "$@"; }
@@ -78,7 +89,6 @@ package_for() {  # the distribution's package with this library
 plasma_packages() {
     case "$distro" in
         fedora-*) echo kwin dbus-daemon dbus-tools python3 pulseaudio foot kf6-kconfig procps-ng findutils dejavu-sans-mono-fonts ;;
-        ubuntu-24.04 | debian-12) echo kwin-wayland dbus python3 pulseaudio foot procps fonts-dejavu-core ;;
         ubuntu-* | debian-13) echo kwin-wayland dbus python3 pulseaudio foot procps fonts-dejavu-core libkf6config-bin ;;
         arch) echo kwin dbus python pulseaudio foot kconfig procps-ng ttf-dejavu ;;
         tumbleweed) echo kwin6 dbus-1 dbus-1-daemon dbus-1-tools python3 pulseaudio-daemon foot kf6-kconfig procps findutils dejavu-fonts ;;
@@ -98,9 +108,9 @@ one() {
 
     start "$distro" plain "$image" || { echo "RESULT container FAIL plain"; return 1; }
     if as_root '(command -v rpm >/dev/null && rpm -qa) || (command -v dpkg >/dev/null && dpkg -l) || (command -v pacman >/dev/null && pacman -Q) || apk list -I' 2>/dev/null \
-        | grep -qiE '(^| )(qt[56]?-|libqt[56]|qt6)'; then echo "RESULT no-qt FAIL the image has Qt"; else echo "RESULT no-qt PASS none installed"; fi
+        | grep -iE '(^| )(qt[56]?-|libqt[56]|qt6)' >/dev/null; then echo "RESULT no-qt FAIL the image has Qt"; else echo "RESULT no-qt PASS none installed"; fi
     as_user sh /t/plain.sh bare
-    if [[ $plasma == none ]]; then
+    if [[ $distro == alpine ]]; then
         out="$(as_user sh -c 'HOME=/tmp/home APPIMAGE_EXTRACT_AND_RUN=1 "/tmp/home/My Apps/Sayline test.AppImage" --check' 2>&1)"; code=$?
         if [[ $code == 1 && $out == *'no GNU C library'* ]]; then echo "RESULT musl-refused PASS $out"
         else echo "RESULT musl-refused FAIL exit $code $out"; fi
@@ -117,17 +127,22 @@ one() {
     install curl >/dev/null || echo "RESULT curl-install FAIL"
     as_user sh /t/plain.sh ready
     as_user sh /t/plain.sh fetch
+    if install "$(x11_packages)" > "$logs/$distro.x11.log" 2>&1; then
+        as_user bash /t/x11.sh
+        code=$?
+        [[ $code == 0 ]] || echo "RESULT x11-session FAIL exit $code"
+        docker cp "$container:/tmp/shots/." "$logs/$distro-shots" >/dev/null 2>&1
+    else echo "RESULT x11-packages FAIL $(tail -3 "$logs/$distro.x11.log" | tr '\n' ' ')"; fi
     drop
+    [[ $plasma == full ]] || return 0
 
     start "$distro" plasma "$image" || { echo "RESULT container FAIL plasma"; return 1; }
     as_root "$(refresh "$distro")" >/dev/null 2>&1
     if install "$(plasma_packages)" > "$logs/$distro.packages.log" 2>&1; then
         echo "RESULT plasma-packages INFO installed"
-        if command -v true >/dev/null; then
-            docker exec -u 1000:1000 -e PLASMA="$([[ $plasma == refuse ]] && echo 5 || echo 6)" "$container" bash /t/plasma.sh "$plasma"
-            code=$?
-            [[ $code == 0 ]] || echo "RESULT plasma-session FAIL exit $code"
-        fi
+        docker exec -u 1000:1000 -e PLASMA=6 "$container" bash /t/plasma.sh
+        code=$?
+        [[ $code == 0 ]] || echo "RESULT plasma-session FAIL exit $code"
     else
         echo "RESULT plasma-packages FAIL $(tail -3 "$logs/$distro.packages.log" | tr '\n' ' ')"
     fi
@@ -136,6 +151,7 @@ one() {
 
 appimage="$(ls "$root"/dist/Sayline-*-x86_64.AppImage 2>/dev/null | tail -n1)"
 if [[ ${1:-} == *.AppImage ]]; then appimage="$1"; shift; fi
+[[ $# -gt 0 && -z $1 ]] && shift
 [[ -f "$appimage" ]] || { echo "No AppImage. Run packaging/appimage/build.sh first." >&2; exit 1; }
 appimage="$(readlink -f -- "$appimage")"
 logs="${SAYLINE_TEST_LOGS:-$root/dist/test-logs}"
@@ -150,6 +166,7 @@ chmod -R a+rX "$here/test"
 names=("$@")
 ((${#names[@]})) || read -ra names <<< "$all"
 jobs="${SAYLINE_TEST_JOBS:-2}"
+# shellcheck disable=SC2154
 trap 'for n in $(docker ps -aq --filter name=^sayline-test- ); do docker rm -f "$n" >/dev/null; done; exit 130' INT TERM
 for name in "${names[@]}"; do
     image_of "$name" >/dev/null || exit 1

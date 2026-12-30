@@ -7,38 +7,45 @@ packaging/appimage/test-distros.sh   # tries it in images of several distributio
 
 ## For users
 
-Needs KDE Plasma 6 on Wayland, x86-64-v2 and glibc 2.35 or newer. Qt and the text
-engine are inside the file. These are not:
+Needs x86-64-v2, glibc 2.35 or newer, and a graphical session: any desktop, Wayland
+or X11. On KDE Plasma 6 Wayland the text can be pasted for you; everywhere else it is
+left in the clipboard and you paste it. Qt, the text engine and `wl-clipboard` are
+inside the file. Speech recognition is not. One command, with the AppImage where it
+is going to stay, shows what it will do, asks, and does it all:
 
-1. Clipboard: the package `wl-clipboard`.
-2. Speech recognition:
-   ```sh
-   curl -fsSL https://github.com/NVIDIA/NeMo-Speech.cpp/raw/main/scripts/install.sh | sh
-   ~/.local/bin/nemo-speech pull nemotron-en
-   ```
-3. Then, with the AppImage where it is going to stay:
-   ```sh
-   chmod +x Sayline-*-x86_64.AppImage
-   ./Sayline-*-x86_64.AppImage --fetch-model   # optional, 145 MB: better punctuation
-   ./Sayline-*-x86_64.AppImage --check
-   ./Sayline-*-x86_64.AppImage --install       # Ctrl+Space; no root
-   ```
-4. Optional, for automatic paste: `ydotool` 1.0 or newer with `ydotoold` running and
-   allowed to open `/dev/uinput`. Without it the text is copied and you press Ctrl+V.
-   `--paste never` turns pasting off.
+```sh
+chmod +x Sayline-*-x86_64.AppImage
+./Sayline-*-x86_64.AppImage --setup        # --setup --yes does not ask
+```
 
-Run `--install` again after moving or replacing the file; `--uninstall` removes what
-it added. Without FUSE add `--appimage-extract-and-run` before the other options.
+It installs `nemo-speech` with its official installer, pulls `nemotron-en`, then does
+`--fetch-model` (145 MB, better punctuation) and `--install`. Those also work one by one.
+
+- `--check` says what is there, what is missing, and which mode applies.
+- `--install` adds a menu entry (with "Edit words"), D-Bus activation and a clean-up
+  timer. The shortcut: on KDE Ctrl+Space; on GNOME a custom shortcut, Ctrl+Space if
+  free, else Ctrl+Alt+Space or another, as it tells you; elsewhere it prints the
+  command to bind yourself. Run it again after moving or replacing the file.
+- `--uninstall` removes exactly that.
+- Optional on KDE, for automatic paste: `ydotool` 1.0 or newer with `ydotoold` allowed
+  to open `/dev/uinput`. `--paste never` turns pasting off.
+
+Without FUSE add `--appimage-extract-and-run` before the other options.
+
+The system provides: the C and C++ libraries, OpenGL/EGL and graphics drivers, X11 and
+XCB, `wayland-client`, fontconfig, FreeType, HarfBuzz, GLib, D-Bus, PulseAudio and ALSA
+libraries. Any desktop has them; `--check` names what a bare system lacks. musl systems
+(Alpine) are not supported.
 
 ## How it is built
 
 - Base: Ubuntu 22.04 (glibc 2.35), pinned by digest, packages from a dated snapshot.
-- Qt 6.8.3 LTS, CMake and the AppImage runtime from their official releases; every
+- Qt 6.8.3 LTS, wl-clipboard 2.3.0 (built here), CMake and the AppImage runtime from their official releases; every
   download is pinned by SHA-256 in `versions.sh`.
 - `SAYLINE_PORTABLE_CPU=ON`: one llama.cpp CPU back end per instruction set, chosen at
   start (`ggml_backends.cpp`). The default build is unchanged.
 - No `LD_LIBRARY_PATH`: files find their libraries by relative RPATH, Qt by `qt.conf`.
   `AppRun` removes Qt settings of another installation (`QT_PLUGIN_PATH` and the like)
   from Sayline's environment, and so from the programs it starts, and adds
-  `~/.local/bin` to the end of `PATH`.
+  `~/.local/bin` and the bundled `wl-copy` to the end of `PATH`, so the system's come first.
 - Licences: `usr/share/licenses/` inside the file.

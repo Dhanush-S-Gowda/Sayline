@@ -5,7 +5,7 @@ export HOME=/tmp/home APPIMAGE_EXTRACT_AND_RUN=1 LANG=C.UTF-8
 a="$HOME/My Apps/Sayline test.AppImage"
 mkdir -p "$HOME/My Apps"; [ -f "$a" ] || { cp /dist/app.AppImage "$a"; chmod +x "$a"; }
 result() { printf 'RESULT %s %s %s\n' "$1" "$2" "$3"; }
-cd /tmp
+cd /tmp || exit 1
 case "$1" in
 bare)
     out=$("$a" --check 2>&1); code=$?; printf '%s\n' "$out"
@@ -18,18 +18,17 @@ libs)  # print the sonames that are missing, one per line
 ready)
     out=$("$a" --check 2>&1); code=$?; printf '%s\n' "$out"
     if printf '%s' "$out" | grep -q '^ok *libraries'; then result libraries PASS "none missing"; else result libraries FAIL "still missing"; fi
-    if [ $code = 1 ] && printf '%s' "$out" | grep -q '^MISSING *Plasma 6' \
-        && printf '%s' "$out" | grep -q '^optional ydotool' && printf '%s' "$out" | grep -q '^MISSING *nemo-speech'; then
-        result check PASS "exit 1, Plasma/nemo-speech missing, ydotool optional"
+    if [ $code = 1 ] && printf '%s' "$out" | grep -q '^MISSING *desktop *no display' \
+        && printf '%s' "$out" | grep -q '^ok *mode *copy only' && printf '%s' "$out" | grep -q '^MISSING *nemo-speech'; then
+        result check PASS "exit 1: no display, no nemo-speech; copy only"
     else result check FAIL "exit $code"; fi
     out=$(QT_QPA_PLATFORM=offscreen timeout 90 "$a" --smoke-test 2>&1); code=$?; printf '%s\n' "$out"
     if [ $code = 0 ]; then result smoke PASS "exit 0"; else result smoke FAIL "exit $code"; fi
-    for args in "" "--toggle"; do
+    for args in "" "--toggle" "--words"; do
+        # shellcheck disable=SC2086
         out=$(timeout 60 "$a" $args 2>&1); code=$?; printf '%s\n' "$out"
-        out2=$(WAYLAND_DISPLAY=nothing timeout 60 "$a" $args 2>&1); code2=$?; printf '%s\n' "$out2"
-        if [ $code = 1 ] && [ $code2 = 1 ] && printf '%s%s' "$out" "$out2" | grep -q 'Plasma 6'; then
-            result "no-plasma ${args:-(none)}" PASS "exit 1 with reason"
-        else result "no-plasma ${args:-(none)}" FAIL "exit $code/$code2"; fi
+        if [ $code = 1 ] && printf '%s' "$out" | grep -q 'no display'; then result "no-display ${args:-(none)}" PASS "exit 1 with reason"
+        else result "no-display ${args:-(none)}" FAIL "exit $code"; fi
     done
     input='so hello there how are you doing today i wanted to ask whether the meeting is still on for tomorrow if it is please send me the agenda'
     if [ -f /models/model.gguf ]; then
@@ -44,7 +43,7 @@ ready)
 fetch)
     export SAYLINE_MODEL_URL=file:///models/model.gguf
     if "$a" --fetch-model && "$a" --fetch-model | grep -q 'Already there' \
-        && cmp -s /models/model.gguf "$HOME/.local/share/sayline/models/SmolLM2-135M-Q8_0.gguf"; then
+        && [ "$(sha256sum < /models/model.gguf)" = "$(sha256sum < "$HOME/.local/share/sayline/models/SmolLM2-135M-Q8_0.gguf")" ]; then
         rm -r "$HOME/.local/share/sayline"
         echo wrong > /tmp/wrong
         if SAYLINE_MODEL_URL=file:///tmp/wrong "$a" --fetch-model; then result fetch-model FAIL "accepted a wrong file"

@@ -5,13 +5,14 @@
 #include <QUuid>
 #include <QAudioDevice>
 #include <QCoreApplication>
+#ifdef Q_OS_LINUX
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
+#endif
 #include <QDateTime>
-#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -23,12 +24,10 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTcpSocket>
+#include <QWindow>
 #include <QtEndian>
 #include <algorithm>
 #include <cmath>
-#include <csignal>
-#include <sys/prctl.h>
-#include <unistd.h>
 
 namespace {
 constexpr auto host = "127.0.0.1";
@@ -44,27 +43,14 @@ QString historyPath() {
     return stateDirectory() + "/transcripts";
 }
 void pruneHistory() { pruneSessionHistory(); }
-// The user's word list. Creates the default one if it is missing.
-QString wordsPath() {
-    auto path = qEnvironmentVariable("SAYLINE_WORDS");
-    const bool standard = path.isEmpty();  // only the default file is ever created
-    if (standard)
-        path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/sayline/words.txt";
-    QFile file(path);
-    if (standard && !file.exists()) {
-        QDir().mkpath(QFileInfo(path).absolutePath());
-        if (file.open(QIODevice::WriteOnly | QIODevice::NewOnly, QFile::ReadOwner | QFile::WriteOwner)) {
-            file.write("# Names and terms Sayline should spell your way, one per line.\n"
-                       "# Lines starting with # are ignored. At most 200 entries of 64 bytes are used.\n"
-                       "Sayline\n");
-            file.close();
-        }
-    }
-    return path;
+// The window the user edits their words in takes no dictation.
+bool inWordsWindow() {
+    const auto *window = QGuiApplication::focusWindow();
+    return window && window->objectName() == "wordsWindow";
 }
 // Read at every session start.
 std::vector<std::string> readWords() {
-    QFile file(wordsPath());
+    QFile file(Controller::wordsFile());
     if (!file.open(QIODevice::ReadOnly)) return {};
     constexpr qsizetype limit = 1 << 20;
     auto text = file.read(limit + 1);
@@ -78,6 +64,24 @@ QString joinText(const QString &formatted, const QString &pending) {
     const bool space = !formatted.isEmpty() && !pending.isEmpty() && !formatted.back().isSpace();
     return formatted + (space ? " " : "") + pending;
 }
+}
+
+QString Controller::wordsFile(bool create) {
+    auto path = qEnvironmentVariable("SAYLINE_WORDS");
+    const bool standard = path.isEmpty();  // only the default file is ever created
+    if (standard)
+        path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/sayline/words.txt";
+    QFile file(path);
+    if (create && standard && !file.exists()) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        if (file.open(QIODevice::WriteOnly | QIODevice::NewOnly, QFile::ReadOwner | QFile::WriteOwner)) {
+            file.write("# Names and terms Sayline should spell your way, one per line.\n"
+                       "# Lines starting with # are ignored. At most 200 entries of 64 bytes are used.\n"
+                       "Sayline\n");
+            file.close();
+        }
+    }
+    return path;
 }
 
 Controller::Controller(QObject *parent, FormatterFactory factory)
@@ -151,10 +155,18 @@ Controller::Controller(QObject *parent, FormatterFactory factory)
         runtimeEvent("formatter.timeout");
         if (m_formatter) m_formatter->cancel();
         // An answer made from older text would drop words.
-        publishText(m_engineSource == heard() ? joinText(m_engineText, m_enginePending) : heard());
+        publishText(m_engineSource == heard() ? joinText(m_engineText, m_enginePending) : corrected(heard()));
     });
     connect(&m_poll, &QTimer::timeout, this, &Controller::pollReady);
-    connect(&m_idle, &QTimer::timeout, this, &Controller::beginExit);
+    connect(&m_idle, &QTimer::timeout, this, [this] {
+        // Not while the user is at the words window.
+        const auto windows = QGuiApplication::topLevelWindows();
+        for (const auto *window : windows)
+            if (window->objectName() == "wordsWindow" && window->isVisible()) { m_idle.start(); return; }
+        // Off KDE this process holds the shortcut, and on X11 the clipboard: it stays.
+        if (m_kde) beginExit();
+        else release();
+    });
     connect(&m_deadline, &QTimer::timeout, this, [this] {
         if (m_phase == Finalizing) {
             m_lastError = "Finalization timed out; partial text may be incomplete.";
@@ -167,15 +179,7 @@ Controller::Controller(QObject *parent, FormatterFactory factory)
         if (m_backend.state() != QProcess::NotRunning) m_backend.kill();
         else QCoreApplication::quit();
     });
-    const auto parentPid = getpid();
-    m_backend.setChildProcessModifier([parentPid] {
-        sigset_t empty;
-        sigemptyset(&empty);
-        sigprocmask(SIG_SETMASK, &empty, nullptr);
-        // Also release the model if the Qt process crashes or is killed.
-        prctl(PR_SET_PDEATHSIG, SIGKILL);
-        if (getppid() != parentPid) _exit(1);
-    });
+    desktop::bindChild(m_backend);
     m_backend.setProcessChannelMode(QProcess::MergedChannels);
     connect(&m_backend, &QProcess::readyReadStandardOutput, this, [this] {
         // Consume output so a verbose backend cannot grow an unbounded buffer.
@@ -191,12 +195,13 @@ Controller::Controller(QObject *parent, FormatterFactory factory)
     });
     connect(&m_backend, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (m_phase != Exiting && error == QProcess::FailedToStart)
-            fail("Cannot start nemo-speech. Check that it is in PATH.");
+            fail("Cannot start nemo-speech. Install it again from its release page.");
     });
     connect(&m_backend, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus) {
         m_ready = false;
         runtimeEvent("backend.exit", {{"code", code}});
+        if (m_releasing) return;
         if (m_phase == Exiting) { m_killTimer.stop(); QCoreApplication::quit(); }
         else if (m_phase != Formatting && m_phase != Pasting) {
             qWarning().noquote() << m_backendLog;
@@ -221,24 +226,35 @@ Controller::Controller(QObject *parent, FormatterFactory factory)
     connect(&m_keyDeadline, &QTimer::timeout, this, [this] {
         runtimeEvent("insertion.timeout");
         m_keys.kill();
-        if (m_phase == Pasting) endSession("Copied, press Ctrl+V");
+        if (m_phase == Pasting) endSession(desktop::copiedStatus());
     });
     connect(&m_keys, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart) return;
         runtimeEvent("insertion.unavailable");
-        if (m_phase == Pasting) endSession("Copied, press Ctrl+V");
+        if (m_phase == Pasting) endSession(desktop::copiedStatus());
         else m_injecting = false;
     });
     connect(&m_keys, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
             [this](int code, QProcess::ExitStatus exitStatus) {
         runtimeEvent("insertion.finished", {{"code", code}, {"normal_exit", exitStatus == QProcess::NormalExit}});
         if (m_phase != Pasting) { m_injecting = false; return; }
-        endSession(code || exitStatus != QProcess::NormalExit ? "Copied, press Ctrl+V" : "Pasted");
+        endSession(code || exitStatus != QProcess::NormalExit ? desktop::copiedStatus() : QString("Pasted"));
     });
     pruneHistory();
     m_idle.start();
 }
 Controller::~Controller() { shutdown(); }
+void Controller::release() {
+    if (m_phase != Idle) return;
+    runtimeEvent("application.release");
+    stopFormatter();
+    m_ready = false;
+    if (m_backend.state() == QProcess::NotRunning) return;
+    m_releasing = true;
+    m_backend.terminate();
+    if (!m_backend.waitForFinished(3000)) { m_backend.kill(); m_backend.waitForFinished(1000); }
+    m_releasing = false;
+}
 void Controller::setPhase(Phase phase, const QString &status) {
     runtimeEvent("state.change", {{"from", int(m_phase)}, {"to", int(phase)}, {"status", status}});
     m_phase = phase; m_status = status; emit changed();
@@ -293,6 +309,8 @@ void Controller::BridgeEvent(const QString &event, const QString &details, const
     } else if (event == "error") fail("KWin integration failed: " + details);
 }
 void Controller::initializeFocusBridge() {
+#ifdef Q_OS_LINUX
+    if (!m_kde) return;
     QFile script(":/packaging/focus.js");
     if (!script.open(QIODevice::ReadOnly) || !m_focusScript.open()) {
         fail("Cannot prepare KWin focus integration."); return;
@@ -329,17 +347,14 @@ void Controller::initializeFocusBridge() {
             });
         });
     });
+#endif
 }
-// Opens the word list in the user's editor. openUrl() does not wait for it.
 void Controller::EditWords() {
-    const auto path = wordsPath();
-    if (!QFileInfo::exists(path)) { runtimeEvent("words.edit_failed", {{"reason", "no file"}}); return; }
-    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
-        runtimeEvent("words.edit_failed", {{"reason", "no editor"}}); return;
-    }
+    wordsFile();
     runtimeEvent("words.edit");
-    m_paste = false;  // the editor takes the focus: never dictate into the word list
+    emit wordsRequested();
 }
+void Controller::Words() { EditWords(); }
 QString Controller::stage() const {
     switch (m_phase) {
     case WaitingForFocus: case Loading: case Connecting: return m_shown ? "preparing" : "hidden";
@@ -353,11 +368,19 @@ QString Controller::stage() const {
 }
 QString Controller::formatted() const {
     if (m_final) return m_finalText;
-    return m_engineFailed ? heard() : m_engineText;
+    return m_engineFailed ? corrected(heard()) : m_engineText;
 }
 QString Controller::pending() const {
     if (m_final || m_engineFailed) return {};
-    return m_engineSource.isEmpty() ? heard() : m_enginePending;  // nothing back yet
+    if (m_engineSource.isEmpty()) return heard();  // nothing back yet
+    // Words heard since that answer was made are shown too: nothing on screen goes away.
+    const auto all = heard();
+    if (!all.startsWith(m_engineSource)) return m_enginePending;
+    const auto newer = all.mid(m_engineSource.size());
+    return m_enginePending.isEmpty() ? newer.trimmed() : m_enginePending + newer;
+}
+QString Controller::corrected(const QString &text) const {
+    return QString::fromStdString(sayline::applyCorrections(text.toStdString(), m_words));
 }
 QString Controller::transcript() const { return joinText(formatted(), pending()); }
 FormatterWorker &Controller::formatter() {
@@ -378,7 +401,7 @@ FormatterWorker &Controller::formatter() {
     connect(m_formatter, &FormatterWorker::unavailable, this, [this](quint64 session) {
         if (session != m_sessionNumber) return;
         m_engineFailed = true;
-        if (m_phase == Formatting) publishText(heard());
+        if (m_phase == Formatting) publishText(corrected(heard()));
         else emit changed();
     });
     m_formatterThread.start();
@@ -412,11 +435,11 @@ void Controller::startSession() {
     saveHistory();
     m_level = 0;
     for (const auto &command : {"wl-copy", "wl-paste"}) {
-        if (QStandardPaths::findExecutable(command).isEmpty()) {
+        if (desktop::wlClipboard() && QStandardPaths::findExecutable(command).isEmpty()) {
             fail(QString("Missing %1. Install wl-clipboard before dictating.").arg(command)); return;
         }
     }
-    if (!m_bridgeReady) {  // no app in use is fine: the text is then only copied
+    if (m_kde && !m_bridgeReady) {  // no app in use is fine: the text is then only copied
         setPhase(WaitingForFocus, "Connecting to KWin…");
         m_focusDeadline.start(5000);
         return;
@@ -443,9 +466,14 @@ bool Controller::startBackend() {
         return false;
     }
     probe.abort();
+    const auto program = desktop::speechServer();
+    if (program.isEmpty()) {
+        fail("nemo-speech not found. Install 0.3.0: github.com/NVIDIA/NeMo-Speech.cpp");
+        return false;
+    }
     m_backendLog.clear();
     runtimeEvent("backend.start", {{"model", "nemotron-en"}, {"device", "cpu"}, {"port", port}});
-    m_backend.start("nemo-speech", {"serve", "--asr-model", "nemotron-en", "--device", "cpu",
+    m_backend.start(program, {"serve", "--asr-model", "nemotron-en", "--device", "cpu",
                                    "--host", host, "--port", QString::number(port),
                                    "--asr.streaming.rnnt_right_context", "6"});  // 0.56 s look-ahead
     return true;
@@ -477,7 +505,7 @@ void Controller::openSocket() {
         m_format.setSampleRate(16000); m_format.setChannelCount(1); m_format.setSampleFormat(QAudioFormat::Int16);
     } else {
         const auto input = QMediaDevices::defaultAudioInput();
-        if (input.isNull()) { fail("No microphone found. Choose an input in KDE Sound settings."); return; }
+        if (input.isNull()) { fail("No microphone found. Choose an input in your sound settings."); return; }
         m_format = input.preferredFormat();
         QAudioFormat preferred;
         preferred.setSampleRate(16000); preferred.setChannelCount(1); preferred.setSampleFormat(QAudioFormat::Int16);
@@ -623,7 +651,7 @@ void Controller::startAudio() {
     m_audio->setBufferSize(m_format.bytesForDuration(250000));
     connect(m_audio.get(), &QAudioSource::stateChanged, this, [this] {
         if (m_audio && m_audio->error() != QAudio::NoError && m_phase == Listening)
-            fail("Microphone capture failed. Check KDE Sound settings.");
+            fail("Microphone capture failed. Check your sound settings.");
     });
     runtimeEvent("audio.start", {{"rate", m_format.sampleRate()}, {"channels", m_format.channelCount()}, {"sample_format", int(m_format.sampleFormat())}});
     m_audioBytes = 0; m_audioLogTime.start();
@@ -705,7 +733,7 @@ void Controller::finishSession() {
     }
     setPhase(Formatting, "Finishing…"); m_socket.abort();
     if (m_engineFailed) {
-        publishText(text);
+        publishText(corrected(text));
     } else {
         m_engineDeadline.start();
         formatter().post(m_sessionNumber, m_words, text, true);
@@ -721,7 +749,14 @@ void Controller::publishText(const QString &text) {
 }
 // Only paste keys, once, for the app that has focus now. Never a deletion.
 void Controller::sendPasteKeys() {
-    if (!m_paste || m_focusId.isEmpty()) { endSession("Copied, press Ctrl+V"); return; }
+    if (!m_paste || inWordsWindow() || (m_kde && m_focusId.isEmpty())) { endSession(desktop::copiedStatus()); return; }
+    if (!m_kde) {
+        // Windows and macOS send the keys themselves; elsewhere it stays copied.
+        const bool sent = desktop::paste();
+        runtimeEvent("insertion.finished", {{"native", sent}});
+        endSession(sent ? "Pasted" : desktop::copiedStatus());
+        return;
+    }
     const auto keys = pasteKeysForApp(m_focusClass);
     runtimeEvent("insertion.start", {{"key_events", keys.size()}, {"class", m_focusClass}, {"characters", m_finalText.size()}});
     m_keyDeadline.start();  // first: a failure to start may be reported at once
@@ -741,7 +776,7 @@ void Controller::fail(const QString &message, bool keepWords) {
     if (m_phase == Finalizing && heard().trimmed().isEmpty()) { finishSession(); return; }
     QString words;
     if (m_phase == Listening || m_phase == Finalizing) adoptLonger();
-    if (keepWords && (m_phase == Listening || finishing())) words = m_final ? m_finalText : heard();
+    if (keepWords && (m_phase == Listening || finishing())) words = m_final ? m_finalText : m_engineFailed ? corrected(heard()) : heard();
     // An error with nothing on screen (an idle backend exit, say) stays quiet.
     m_shown = m_shown || finishing();
     m_focusDeadline.stop(); m_engineDeadline.stop(); m_doneTimer.stop(); m_keyDeadline.stop();
@@ -820,9 +855,11 @@ void Controller::shutdown() {
         m_backend.terminate();
         if (!m_backend.waitForFinished(3000)) { m_backend.kill(); m_backend.waitForFinished(1000); }
     }
+#ifdef Q_OS_LINUX
     if (m_scriptId >= 0) {
         auto unload = QDBusMessage::createMethodCall("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript");
         unload << QString("sayline-focus"); QDBusConnection::sessionBus().call(unload, QDBus::NoBlock);
         m_scriptId = -1;
     }
+#endif
 }
