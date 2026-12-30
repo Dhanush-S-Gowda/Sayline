@@ -35,6 +35,17 @@ int signalFd = -1;
 bool wayland() { return !qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY"); }
 bool gnome() { return qEnvironmentVariable("XDG_CURRENT_DESKTOP").contains("GNOME", Qt::CaseInsensitive); }
 
+// The one that the AppImage's --install sets. With a second one a key press
+// would start a dictation and stop it at once.
+bool gnomeShortcutInstalled() {
+    if (!gnome()) return false;
+    QProcess gsettings;
+    gsettings.start("gsettings", {"get", "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:"
+        "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/sayline/", "binding"});
+    return gsettings.waitForFinished(2000) && gsettings.exitCode() == 0
+        && gsettings.readAllStandardOutput().trimmed().size() > 2;  // more than ''
+}
+
 // The XDG GlobalShortcuts portal: the only way to a global key on other Wayland desktops.
 class Portal : public QObject {
     Q_OBJECT
@@ -131,6 +142,7 @@ void bindChild(QProcess &child) {
 bool paste() { return false; }  // off KDE nothing sends keys
 bool globalShortcut(QObject *context, std::function<void()> toggle) {
     if (kde()) return false;  // KWin holds it
+    if (gnomeShortcutInstalled()) { runtimeEvent("shortcut.gnome"); return true; }
     if (wayland()) { new Portal(context, std::move(toggle)); return true; }
     return x11::grabToggle(context, std::move(toggle));
 }

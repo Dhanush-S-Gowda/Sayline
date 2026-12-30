@@ -3,112 +3,68 @@
 The contract for every part is `docs/NOTCH_SPEC.md`; what the tests cover is in
 `tests/COVERAGE.md`. Preview: `./scripts/preview.sh ./build/sayline`
 
-## State when work stopped (2026-12-30)
-Last pushed commit on `notch-ui`: `2bd0090`. Everything below is in the working tree only,
-**not committed, not pushed, not installed**. The full test suite has not run on it.
+## Needs a person
+1. A real desktop trial on KDE: `./scripts/install-kde.sh` (or the AppImage with `--install`),
+   then dictate with the microphone; one paste at the end; clicks passing beside the notch;
+   the pencil; a new session on the other monitor; a dictation of more than three minutes.
+2. The AppImage on a real GNOME session. Tested so far only with Xvfb in containers: the
+   clipboard through XWayland, the shortcut and the notch's place are not proven on GNOME,
+   XFCE, Sway or others, nor is starting it through FUSE.
+3. The Windows and macOS builds on real machines. CI builds them and starts them once
+   without a screen; nobody has dictated with them. They are unsigned: Windows warns, macOS
+   needs "Open Anyway". For Windows, SignPath Foundation signs open source projects.
 
-| Part | State |
+## Owner's decisions
+- Merge `notch-ui` into `main`, and branch protection for `main` with the check `required`.
+- Report the frame header bug to the nemo-speech project (0.4.0 is out; not checked there).
+- Boosting the listed words in the recogniser (below).
+
+## Ideas, measured
+Recogniser, 60 utterances, 1136 words, computer busy (speed is rough):
+
+| Model, right context | Word errors |
 |---|---|
-| Focus error at a cold start ("KWin has not reported the focused app") | Done; reproduced before and gone after in a private KWin; tests pass |
-| Pasting optional: `--paste auto\|never`, installer accepts a missing `ydotool` | Done, tests pass |
-| Pencil button in the notch that opens the word list | Done, tests pass. Window tests not repeated since its last change of place (beside the time in the bare notch). Not tried on a real desktop |
-| `Sayline` in a new word list | Done, tests pass |
-| Lists `1. Text`, capital `K`, "I", sentence starts, accented first letters | Done; short model suites pass, long ones not run |
-| Lost speech (section "Audio" of the spec) | Code complete, works with a real server; 6 older tests still expect the old behaviour. See "Lost speech" |
-| `tests/audio_test.cpp` for it | Written without sight of the code; results: see "Lost speech" |
-| AppImage (`packaging/appimage/`) | Scripts written, no finished file yet; see "AppImage" |
-| CI: Windows and macOS engine | Changes not pushed yet; see "CI" |
+| installed q8, 6 (in use) | 3.17% |
+| converted q8 / q6 / q5 / q4, 6 | 2.99 / 2.73 / 2.90 / 2.90% |
+| converted q8, 13 | 3.26% |
 
-## Lost speech
-Two real dictations broke off after 119 s and 153 s. Cause, reproduced on a separate server:
-nemo-speech 0.3.0 (cpp-httplib 0.50.1) reads a WebSocket frame header with single reads from
-a 4096-byte buffer. When the server is behind and a header straddles a refill, it drops the
-TCP connection (code 1006). It is not the pong timeout, and no server flag avoids it. That
-the two real cases had this cause is likely, not proven: there is no server log of them.
+The differences are within the noise. The q4 model (403 MB) would save memory; it needs a
+larger comparison first.
 
-| Frames, server behind | Result |
-|---|---|
-| Sizes used up to `2bd0090` (about 690 bytes) | dropped 4 of 4 |
-| 2040 or 4088 bytes payload (2048 or 4096 on the wire) | no drop in 3 runs, up to 70 s behind |
-
-Measured with a Python client, not with QWebSocket. Fix: frames of 2040 bytes, the whole
-session's audio kept in memory and sent again on a new connection. A commit in mid-speech
-damages the word at the cut, so there is none. Without extra load the server needs 0.31 s
-for 1 s of audio; with 8 busy threads 1.14 s, so it falls behind.
-
-Checked with the real Controller and nemo-speech, 60 s of recorded speech at real time,
-no language model, other work running on the computer:
-
-| Run | Words | Wait after the stop |
-|---|---|---|
-| Undisturbed | 153 | 42.9 s |
-| 8 busy threads | 153, identical | 48.2 s, no lost connection |
-| Server killed at 20 s | 153, identical | 5.5 s, server started again |
-
-Open:
-- The wait after the stop: over 40 s is too long to be pleasant. Measure on a quiet
-  computer first; the backlog comes from a server slower than speech.
-- `controller` test: 116 passed, 6 failed, 4 skipped, before the last change (port check).
-  By the report the 6 expect an immediate error or the old 4 s limit; adapt them to the spec.
-- Not exercised: a real microphone and its last 250 ms; a server ping during a backlog
-  (its 6-byte pong breaks the alignment; the reconnect then has to save the dictation).
-
-## AppImage
-**No AppImage exists yet.** In Docker everything compiles (436 of 436); then collecting the
-libraries stopped at `libXrandr.so.2`, needed by Qt's FFmpeg plugin. `build-inside.sh` is
-changed for that (X extension libraries come from the host) but was not run again; another
-missing library may follow. Untested: starting it, `--check`, `--install`, `--uninstall`,
-every distribution, FUSE, size, and the default build after the `SAYLINE_PORTABLE_CPU` option.
-
-```sh
-packaging/appimage/build.sh        # about 15 min; SAYLINE_APPIMAGE_CACHE=<folder> keeps downloads
-packaging/appimage/test-distros.sh '' fedora-44 ubuntu-newest arch   # no arguments: all
-```
-
-SELinux blocks the mounts, so both scripts use `--security-opt label=disable`. `AppRun`
-unsets the user's Qt plugin and theme variables; the text editor that the pencil button
-starts does not get them either.
-
-## CI
-Run for `2bd0090`: Fedora, Ubuntu engine, sanitizers and lint pass.
-- Windows: suite `quality` scored 19 of 24, the limit is 80% (Linux has 20). One expectation
-  was wrong ("london" in lower case). `annotate-failure.sh` now shows the missed sentences.
-- macOS: suite `long` ran into its limit of 1800 s: 4 threads on 3 cores. The tests now use
-  no more threads than cores.
-`required` stays red until both pass.
-
-## To do
-1. The open points of "Lost speech", then run the whole suite once.
-2. Commit and push to `notch-ui`; get `required` green.
-3. `./scripts/install-kde.sh`, then real use: microphone, one paste at the end, clicks
-   passing beside the notch, the pencil button, a new session on the other monitor.
-4. Finish the AppImage and test it on several distributions.
-5. Smaller speech and language models: q4_k, q5_k and q6_k speech models are converted
-   from the official one but **not evaluated**; official SmolLM2 Q4_K_M is 101 MB. Change only
-   if accuracy does not suffer measurably. Threads and right context are not measured either.
-6. Branch protection for `main` that requires the check `required` (owner's decision).
-7. GNOME support (owner's decision): needs a GNOME Shell extension for the shortcut, the
-   focused window and the placement of the notch.
-8. Report the frame header bug to the nemo-speech project (owner's decision).
-9. Later: Windows and macOS versions. Unsigned: consider SignPath Foundation for Windows;
-   macOS needs "Open Anyway".
-
-## CPU and memory
-Real dictation of 4 min 18 s on an i5-1235U, version `d97a05e`, with other work running, so
-only a rough guide: speech server 137% of one core on average and about 625 MB; Sayline with
-the language model 25% and about 330 MB. Idle with models loaded: 0% CPU, about 1.2 GB; both
-end 5 minutes after the last dictation. To be measured again on a quiet computer.
-
-## Speed
-Short sentences on an idle 12-thread computer: 0.4-0.9 s with 2 listed names, 1.0-2.2 s
-with 200. The 8-15 s seen earlier came mostly from other work running at the same time.
+Boosting (`speech_contexts` in `session.update`): the installed model ignores it, because it
+has no tokenizer; converted ones work. "Sayline" in synthetic speech was heard in 20 of 24
+clips at score 3 instead of 0, but "sailing club" became "Sayline Club" and some ordinary
+words got capitals. Not used. If it is offered, then only as a choice of the user.
 
 ## Known limits
-- "windows" can stay in lower case; ordinary words can get a capital in mid-sentence
-  ("the previous Tokens"). Untested idea: in the `k == 0` path of `LiveFormatter::step()`
-  compare both cases with `Lm::continuations`, keep the capital only above a margin and
-  never for words such as "it".
-- Words the speech model mishears are not repaired, except names in the word list.
-- A name can replace a real word in rare sentences ("my neighbour is Danish").
+- Words the recogniser mishears are only repaired when they are in the word list: by sound,
+  or exactly with "Heard as". "two" for "to" stays.
+- The text after a list starts a new paragraph only after certain phrases (NOTCH_SPEC,
+  "Engine"); other wordings stay in the last item. An item's own second sentence that begins
+  with "Now" or "Overall" is split off.
+- A name can replace a real word in rare sentences ("my neighbour is Danish"; "salem" can
+  become Sayline). With "saline = Sayline" the medical word can no longer be dictated.
 - With both "Prime" and "Velmora Prime" listed, a misheard "vel mora prime" is not
   corrected, because a heard listed word is never replaced.
+- The wait after the stop was over 40 s for 60 s of speech when the computer was busy: the
+  speech server was slower than speech (0.31 s per second of audio when idle, 1.14 s with 8
+  busy threads). To be measured again on a quiet computer.
+- macOS: the speech server outlives a crash of the app (not a normal end).
+- Off KDE there is no tray icon: `sayline --quit` ends the app.
+
+## Lost speech: background
+nemo-speech 0.3.0 (cpp-httplib 0.50.1) reads a WebSocket frame header from a 4096-byte
+buffer. When it is behind and a header straddles a refill, it drops the connection (code
+1006). Hence frames of 2040 bytes, and the whole session's audio kept for a repetition.
+
+## CPU and memory
+Real dictation of 4 min 18 s on an i5-1235U, version `d97a05e`, other work running, so only a
+rough guide: speech server 137% of one core and about 625 MB; Sayline with the language model
+25% and about 330 MB. Idle with models loaded: 0% CPU, about 1.2 GB, until 5 minutes after the
+last dictation.
+
+## Rebuilding the AppImage
+```sh
+packaging/appimage/build.sh          # about 5-15 min; SAYLINE_APPIMAGE_CACHE=<folder> keeps downloads
+packaging/appimage/test-distros.sh fedora-44 ubuntu-24.04 debian-12 arch alpine
+```
