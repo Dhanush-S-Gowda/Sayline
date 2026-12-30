@@ -706,8 +706,9 @@ static void quality(const std::string &model) {
 // what a pause decided is decided again once there are more words.
 static void context(const std::string &model) {
     LiveFormatter f(model, {}, cores(2));
-    const std::string text = "we tested the new build on two machines and it worked on both of them "
-                             "so we will ship it on friday if nothing else breaks before then";
+    // No place here may be written in two ways that score almost the same: processors round differently.
+    const std::string text = "the new version of the program works on both of the machines in our office "
+                             "where did you put the keys to the front door of the building";
     const auto words = splitWords(text);
     f.reset();
     std::string previous;
@@ -719,6 +720,8 @@ static void context(const std::string &model) {
     }
     f.setTranscript(text, true); drain(f);
     const auto once = f.finish();
+    CHECK_EQ(once, std::string("The new version of the program works on both of the machines in our office. "
+                               "Where did you put the keys to the front door of the building?"));
     for (size_t at : {size_t(3), size_t(12), size_t(17)}) {
         f.reset();
         f.setTranscript(joinWords(words, 0, at), true); drain(f);  // a pause

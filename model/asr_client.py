@@ -55,7 +55,8 @@ class AsrServer:
             raise RuntimeError("nemo-speech is not in PATH")
         self.proc = subprocess.Popen(
             ["nemo-speech", "serve", "--asr-model", self.model, "--device", "cpu",
-             "--host", "127.0.0.1", "--port", str(self.port), "--no-ui"],
+             "--host", "127.0.0.1", "--port", str(self.port), "--no-ui",
+             "--asr.streaming.rnnt_right_context", "6"],  # 0.56 s look-ahead, as in the app
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=_die_with_parent)
         t = time.time()
         while time.time() - t < timeout:
