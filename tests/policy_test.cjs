@@ -83,9 +83,10 @@ for (const name of workflows) {
         must(/@sha256:[0-9a-f]{64}$/.test(image), `image not pinned by digest: ${image}`);
     must(!/pull_request_target|workflow_run/.test(text), 'privileged trigger');
     must(/^permissions:\n {2}contents: read\n(?! )/m.test(text), 'top-level permissions must be contents: read only');
-    must((text.match(/permissions:/g) || []).length === 1, 'a job widens permissions');
+    // Only the job "publish" may write, checked below.
+    must((text.match(/permissions:/g) || []).length === 1 + (/^ {2}publish:$/m.test(text) ? 1 : 0), 'a job widens permissions');
     must(!/secrets\.|GITHUB_TOKEN|continue-on-error|\|\|\s*true\b|(curl|wget)[^\n]*\|\s*(ba)?sh\b/.test(text), 'forbidden construct');
-    must(!/git push|gh pr merge|auto-?merge/i.test(text), 'CI must not push or merge');
+    must(!/git push|gh pr merge|auto-?merge/i.test(text), 'CI must not push or merge in another way');
     must(/branches-ignore: \[main\]/.test(text) && /pull_request:\n {4}branches: \[main\]/.test(text), 'triggers');
     const checkouts = (text.match(/actions\/checkout@/g) || []).length;
     must((text.match(/persist-credentials: false/g) || []).length === checkouts, 'checkout keeps credentials');
@@ -98,12 +99,23 @@ for (const name of workflows) {
     jobs.forEach((job, i) => {
         const body = jobsText.slice(job.index, i + 1 < jobs.length ? jobs[i + 1].index : undefined);
         must(/^ {4}timeout-minutes: \d+$/m.test(body), `job ${job[1]} has no timeout`);
+        // The owner's wish: main moves to the tested commit once everything has passed.
+        if (job[1] === 'publish') {
+            must(/^ {4}needs: required$/m.test(body), 'publish must wait for required');
+            must(body.includes("\n    if: github.event_name == 'push' && github.ref == 'refs/heads/notch-ui'\n"), 'publish runs only for a push to notch-ui');
+            must(/^ {4}permissions:\n {6}contents: write\n {4}\S/m.test(body), 'publish may only write contents');
+            must(!/uses:/.test(body), 'publish runs no action and no code of the repository');
+            must((body.match(/gh api/g) || []).length === 1 && body.includes('git/refs/heads/main') && body.includes('-f sha="$GITHUB_SHA" -F force=false'),
+                 'publish only moves main forward to the tested commit');
+            return;
+        }
+        must(!/permissions:|github\.token/.test(body), `job ${job[1]} has write access`);
         if (job[1] !== 'required') {
             must(!/^ {4}if:/m.test(body), `job ${job[1]} can be skipped`);
             return;
         }
         const needs = (body.match(/^ {4}needs: \[(.*)\]$/m) || [, ''])[1].split(',').map(s => s.trim()).sort();
-        assert.deepEqual(needs, names.filter(n => n !== 'required').sort(), 'required must need every job');
+        assert.deepEqual(needs, names.filter(n => n !== 'required' && n !== 'publish').sort(), 'required must need every job');
         must(/^ {4}if: always\(\)$/m.test(body), 'required must always run');
         for (const n of needs) must(body.includes(`needs.${n}.result`) && body.includes(`"$${n.toUpperCase()}" == success`),
                                     `required ignores the result of ${n}`);

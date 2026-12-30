@@ -1,6 +1,7 @@
 name: CI
 
-# Work is pushed to other branches, tested here, and only then merged into main.
+# Work is pushed to other branches and tested here. When every job has passed on
+# notch-ui, the job "publish" moves main forward to that same commit.
 # Branch protection on main should require the check named "required".
 on:
   push:
@@ -282,3 +283,20 @@ jobs:
           echo "linux=$LINUX engine=$ENGINE sanitizers=$SANITIZERS desktop=$DESKTOP appimage=$APPIMAGE lint=$LINT"
           [[ "$LINUX" == success && "$ENGINE" == success && "$SANITIZERS" == success && "$DESKTOP" == success \
               && "$APPIMAGE" == success && "$LINT" == success ]]
+
+  # main gets exactly the tested commit, and only forward: never a forced push.
+  publish:
+    name: Move main forward
+    needs: required
+    if: github.event_name == 'push' && github.ref == 'refs/heads/notch-ui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Fast-forward main to the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" \
+            -f sha="$GITHUB_SHA" -F force=false --jq .object.sha
