@@ -24,6 +24,11 @@ ready)
     else result check FAIL "exit $code"; fi
     out=$(QT_QPA_PLATFORM=offscreen timeout 90 "$a" --smoke-test 2>&1); code=$?; printf '%s\n' "$out"
     if [ $code = 0 ]; then result smoke PASS "exit 0"; else result smoke FAIL "exit $code"; fi
+    tls=$(printf '%s' "$out" | grep -m1 '^secure connections')
+    case "$tls" in
+        *"yes, 0 "* | "" | *": no,"*) result downloads-tls FAIL "$tls" ;;
+        *) result downloads-tls PASS "$tls" ;;
+    esac
     for args in "" "--toggle" "--words"; do
         # shellcheck disable=SC2086
         out=$(timeout 60 "$a" $args 2>&1); code=$?; printf '%s\n' "$out"

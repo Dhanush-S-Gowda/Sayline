@@ -5,8 +5,8 @@ export XDG_RUNTIME_DIR=/tmp/run XDG_DATA_HOME=$HOME/.local/share XDG_CONFIG_HOME
     XDG_CACHE_HOME=$HOME/.cache XDG_STATE_HOME=$HOME/.local/state
 rm -rf /tmp/run "$HOME"; mkdir -m 700 /tmp/run
 mkdir -p "$HOME/My Apps" "$HOME/.local/bin" "$HOME/fakes" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" \
-    "$XDG_CACHE_HOME/nemo-speech/models/nvidia/nemotron-test"
-touch "$XDG_CACHE_HOME/nemo-speech/models/nvidia/nemotron-test/model.gguf"
+    "$XDG_CACHE_HOME/nemo-speech/models/nvidia/nemotron-speech-streaming-en-0.6b/test"
+touch "$XDG_CACHE_HOME/nemo-speech/models/nvidia/nemotron-speech-streaming-en-0.6b/test/model.gguf"
 cp /dist/app.AppImage "$HOME/My Apps/Sayline test.AppImage"; chmod +x "$HOME/My Apps/Sayline test.AppImage"
 # nemo-speech only in ~/.local/bin, which is not in PATH: the AppImage must find it.
 cp /t/nemo-speech "$HOME/.local/bin/"; cp /t/ydotool /t/wl-copy /t/wl-paste /t/systemctl "$HOME/fakes/"

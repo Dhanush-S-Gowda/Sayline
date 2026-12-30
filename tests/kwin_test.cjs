@@ -266,14 +266,15 @@ const untouched = (window, label) => {
     assert(!window.keepAbove && !window.skipTaskbar && !window.skipSwitcher && !window.skipPager, `${label}: kept above or hidden`);
     assert.deepEqual([window.frameGeometry.x, window.frameGeometry.y], [40, 50], `${label}: moved`);
 };
-check('the words window stays ordinary, is no app while active, then apps are as usual', async => {
+for (const title of ['Sayline words', 'Sayline setup'])
+check(`"${title}" stays ordinary, is no app while active, then apps are as usual`, async => {
     const d = desktop({active: 'browser', target: 'browser', async});
-    const words = d.open('words', wordsSurface('Sayline words'));
+    const words = d.open('words', wordsSurface(title));
     d.use('words');
-    untouched(words, 'words');
+    untouched(words, title);
     assert.deepEqual(d.last(), none);
-    assert.deepEqual(d.sets, [], 'the focus was taken from the words window');
-    d.use('notch');  // the window used before the notch is the words window
+    assert.deepEqual(d.sets, [], 'the focus was taken from it');
+    d.use('notch');  // the window used before the notch is this one
     assert.equal(d.current(), 'words');
     assert.deepEqual(d.last(), none);
     d.close('words');

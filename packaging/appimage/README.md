@@ -11,7 +11,10 @@ Needs x86-64-v2, glibc 2.35 or newer, and a graphical session: any desktop, Wayl
 or X11. On KDE Plasma 6 Wayland the text can be pasted for you; everywhere else it is
 left in the clipboard and you paste it. Qt, the text engine and `wl-clipboard` are
 inside the file. Speech recognition is not. One command, with the AppImage where it
-is going to stay, shows what it will do, asks, and does it all:
+is going to stay, is enough: started from the file manager it opens a setup window that
+shows what is there and installs what is not (speech engine, speech model, language
+model, menu entry and shortcut). "Settings" in the menu entry opens it again. In a
+terminal, `--setup` does the same:
 
 ```sh
 chmod +x Sayline-*-x86_64.AppImage
@@ -21,8 +24,9 @@ chmod +x Sayline-*-x86_64.AppImage
 It installs `nemo-speech` with its official installer, pulls `nemotron-en`, then does
 `--fetch-model` (145 MB, better punctuation) and `--install`. Those also work one by one.
 
+- `--shortcut Ctrl+Alt+D` changes the shortcut (KDE, GNOME, X11).
 - `--check` says what is there, what is missing, and which mode applies.
-- `--install` adds a menu entry (with "Edit words"), D-Bus activation and a clean-up
+- `--install` adds a menu entry (with "Edit words" and "Settings"), D-Bus activation and a clean-up
   timer. The shortcut: on KDE Ctrl+Space; on GNOME a custom shortcut, Ctrl+Space if
   free, else Ctrl+Alt+Space or another, as it tells you; elsewhere it prints the
   command to bind yourself. Run it again after moving or replacing the file.
@@ -34,7 +38,8 @@ Without FUSE add `--appimage-extract-and-run` before the other options.
 
 The system provides: the C and C++ libraries, OpenGL/EGL and graphics drivers, X11 and
 XCB, `wayland-client`, fontconfig, FreeType, HarfBuzz, GLib, D-Bus, PulseAudio and ALSA
-libraries. Any desktop has them; `--check` names what a bare system lacks. musl systems
+libraries, and the certificate store used for downloads (OpenSSL itself is inside).
+Any desktop has them; `--check` names what a bare system lacks. musl systems
 (Alpine) are not supported.
 
 ## How it is built

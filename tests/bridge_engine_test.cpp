@@ -169,22 +169,26 @@ private slots:
 
     void theWordsWindowIsOrdinaryAndNoApp_data() {
         QTest::addColumn<bool>("late");
-        QTest::newRow("titled at once") << false;
-        QTest::newRow("titled later") << true;
+        QTest::addColumn<QString>("title");
+        QTest::newRow("words, titled at once") << false << "Sayline words";
+        QTest::newRow("words, titled later") << true << "Sayline words";
+        QTest::newRow("setup, titled at once") << false << "Sayline setup";
+        QTest::newRow("setup, titled later") << true << "Sayline setup";
     }
     void theWordsWindowIsOrdinaryAndNoApp() {
         QFETCH(bool, late);
+        QFETCH(QString, title);
         MockWindow words;
         Desktop d;
         QVERIFY(d.start(&d.editor, &d.editor));
         words.pid = 1001;
-        words.caption = late ? QString() : QString("Sayline words");
+        words.caption = late ? QString() : title;
         QJSEngine::setObjectOwnership(&words, QJSEngine::CppOwnership);
         d.workspace.windows << &words;
         emit d.workspace.windowAdded(&words);
         d.workspace.active = &words; emit d.workspace.windowActivated(&words);
         if (late) {
-            words.caption = "Sayline words";
+            words.caption = title;
             emit words.captionChanged();
         }
         QCOMPARE(d.workspace.active, &words);

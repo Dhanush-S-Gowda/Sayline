@@ -50,13 +50,20 @@ for plugin in platforms/libqwayland-generic.so platforms/libqwayland-egl.so plat
     platforminputcontexts/libcomposeplatforminputcontextplugin.so \
     platforminputcontexts/libibusplatforminputcontextplugin.so wayland-decoration-client/libbradient.so \
     wayland-shell-integration/libxdg-shell.so wayland-graphics-integration-client/libqt-plugin-wayland-egl.so \
-    multimedia/libffmpegmediaplugin.so imageformats/libqico.so; do
+    multimedia/libffmpegmediaplugin.so imageformats/libqico.so tls/libqopensslbackend.so; do
     install -D -m 755 "$qt/plugins/$plugin" "$usr/plugins/$plugin"
 done
 # Only the QML modules that qml/*.qml import, without their other sub-modules.
 for module in QtQml QtQml/Models QtQml/WorkerScript QtQuick QtQuick/Window QtQuick/Shapes QtQuick/Templates; do
     mkdir -p "$usr/qml/$module"
     find "$qt/qml/$module" -maxdepth 1 -type f ! -name '*.qmltypes' -exec cp -t "$usr/qml/$module" {} +
+done
+
+# Qt loads OpenSSL by name, so nothing lists it as needed. The certificates are the
+# system's: Qt looks where each distribution keeps them.
+for library in libssl.so.3 libcrypto.so.3; do
+    cp -L "/usr/lib/x86_64-linux-gnu/$library" "$usr/lib/$library"
+    echo "$library /usr/lib/x86_64-linux-gnu/$library" > "/work/$library.from"
 done
 
 # A new import in qml/ must be added to the list above.
@@ -70,6 +77,7 @@ done
 host='^(ld-linux.*|lib(c|m|dl|rt|pthread|resolv|stdc\+\+|gcc_s|z|zstd|GL|EGL|GLX|GLdispatch|drm|gbm|vulkan|X11|X11-xcb|xcb|xcb-(dri2|dri3|glx|present|randr|shm|sync|xfixes)|wayland-client|fontconfig|freetype|harfbuzz|fribidi|expat|uuid|glib-2\.0|gthread-2\.0|gobject-2\.0|gio-2\.0|gmodule-2\.0|dbus-1|pulse|asound))\.so(\..*)?$'
 : > /work/host-libs
 : > /work/system-libs
+cat /work/libssl.so.3.from /work/libcrypto.so.3.from >> /work/system-libs
 mapfile -t queue < <(find "$usr/bin" "$usr/lib" "$usr/plugins" "$usr/qml" -type f \( -name '*.so*' -o -perm -u+x \))
 while ((${#queue[@]})); do
     file="${queue[0]}"; queue=("${queue[@]:1}")
@@ -104,11 +112,6 @@ cp -R /src/packaging/kwin-shortcut "$usr/share/sayline/kwin-shortcut"
 cp /src/packaging/org.sayline.Sayline.desktop /src/packaging/icons/org.sayline.Sayline.png "$app/"
 cp /src/packaging/org.sayline.Sayline.desktop /src/packaging/icons/org.sayline.Sayline.png "$usr/share/sayline/"
 cp "$app/org.sayline.Sayline.png" "$app/.DirIcon"
-# The menu action "Edit words", unless the desktop file brings actions of its own.
-for desktop in "$app/org.sayline.Sayline.desktop" "$usr/share/sayline/org.sayline.Sayline.desktop"; do
-    grep -q '^Actions=' "$desktop" || printf '%s\n' 'Actions=words;' '' '[Desktop Action words]' \
-        'Name=Edit words' 'Exec=sayline --words' >> "$desktop"
-done
 echo "$version" > "$usr/share/sayline/version"
 
 licences="$usr/share/licenses"
@@ -141,6 +144,7 @@ Source: https://ffmpeg.org/releases/ and Qt's build scripts in qt5.git.
 ICU 73.2 (ICU.txt). llama.cpp/ggml b13759, MIT. Flite's CMU lexicon, BSD-style.
 AppImage type2 runtime 20251108, MIT, statically linking libfuse (LGPL-2.1),
 squashfuse, zlib and zstd. Source: https://github.com/AppImage/type2-runtime
+OpenSSL 3, Apache-2.0, as packaged by Ubuntu 22.04 (libssl3.txt), for downloads.
 wl-clipboard 2.3.0 (wl-copy, wl-paste; separate programs), GPL-3.0-or-later.
 Source: https://github.com/bugaevc/wl-clipboard/archive/refs/tags/v2.3.0.tar.gz
 Third-party code inside Qt is listed with its licences in qt-sbom/.

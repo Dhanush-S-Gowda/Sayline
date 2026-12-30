@@ -113,6 +113,22 @@ bool setPasteSetting(const QString &value, QString *error) {
     if (settings.status() != QSettings::NoError) { *error = "Cannot write " + settings.fileName(); return false; }
     return true;
 }
+QString shortcutSetting() {
+#ifdef Q_OS_MACOS
+    const QString standard = "Alt+Space";
+#else
+    const QString standard = "Ctrl+Space";
+#endif
+    return QSettings(settingsPath(), QSettings::IniFormat).value("shortcut/toggle", standard).toString();
+}
+bool setShortcutSetting(const QString &keys) {
+    QSettings settings(settingsPath(), QSettings::IniFormat);
+    settings.setValue("shortcut/toggle", keys);
+    settings.sync();
+    return settings.status() == QSettings::NoError;
+}
+bool setupDone() { return QSettings(settingsPath(), QSettings::IniFormat).value("setup/done").toBool(); }
+void setSetupDone() { QSettings(settingsPath(), QSettings::IniFormat).setValue("setup/done", true); }
 void initializeRuntimeLog() {
     QString migrationError;
     const bool migrated = migrateLegacyState(&migrationError);

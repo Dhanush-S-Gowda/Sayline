@@ -21,6 +21,8 @@
 #include "clipboardwriter.h"
 #include "formatterworker.h"
 
+class Setup;
+
 // moc must read the name QDBusContext here: an alias leaves calledFromDBus() false.
 #ifdef Q_OS_LINUX
 class Controller : public QObject, protected QDBusContext {
@@ -54,10 +56,13 @@ public:
     void shutdown();
     // For the window only. Not a slot: slots are exported on D-Bus.
     Q_INVOKABLE void EditWords();
+    // Without one nothing is checked before a dictation.
+    void setSetup(Setup *setup) { m_setup = setup; }
     // The user's words file. `create` makes the default one if it is missing.
     static QString wordsFile(bool create = true);
 public slots:
     void Words();  // opens the words window
+    void Settings();  // opens the setup window
     void Toggle();
     void ToggleOnWindow(const QString &windowId);
     QString PlacementTarget() const;
@@ -68,6 +73,7 @@ signals:
     void changed();
     void shortcutSoundRequested();
     void wordsRequested();
+    void settingsRequested();
 private:
     friend class ControllerTest;
     // The numbers are logged: add new phases at the end.
@@ -111,6 +117,8 @@ private:
     void beginExit();
     void setPhase(Phase phase, const QString &status);
 
+    Setup *m_setup = nullptr;
+    bool m_toldLanguage = false;  // said once that there is no language model
     std::unique_ptr<QAudioOutput> m_soundOutput;
     std::unique_ptr<QMediaPlayer> m_soundPlayer;
     Phase m_phase = Idle;

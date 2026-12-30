@@ -20,7 +20,7 @@ if(NOT SAYLINE_CORE_ONLY)
     add_library(sayline-core OBJECT src/controller.cpp src/controller.h src/formatterworker.cpp src/formatterworker.h
         src/transcript.cpp src/transcript.h src/pastekeys.cpp src/pastekeys.h src/runtime.cpp src/runtime.h
         src/clipboardwriter.cpp src/clipboardwriter.h
-        src/wordlist.cpp src/wordlist.h src/desktop.cpp src/desktop.h)
+        src/wordlist.cpp src/wordlist.h src/desktop.cpp src/desktop.h src/setup.cpp src/setup.h)
     target_include_directories(sayline-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(sayline-core PUBLIC sayline-engine Qt6::Gui Qt6::Quick Qt6::Network
         Qt6::Multimedia Qt6::WebSockets)
@@ -47,7 +47,7 @@ if(NOT SAYLINE_CORE_ONLY)
     qt_add_executable(sayline src/main.cpp)
     qt_add_resources(sayline overlay PREFIX "/" FILES
         qml/Main.qml qml/NotchShape.qml qml/TranscriptView.qml qml/StopButton.qml qml/WordsButton.qml
-        qml/WordsWindow.qml qml/TextButton.qml qml/WordField.qml
+        qml/WordsWindow.qml qml/TextButton.qml qml/WordField.qml qml/SetupWindow.qml qml/SetupItem.qml qml/SetupLabel.qml
         qml/Waveform.qml qml/BusyDots.qml qml/CheckMark.qml qml/WarningGlyph.qml qml/Spring.qml qml/DemoModel.qml
         packaging/focus.js sound.mp3 sayline-icon.ico)
     target_link_libraries(sayline PRIVATE sayline-core Qt6::Quick Qt6::QuickControls2)

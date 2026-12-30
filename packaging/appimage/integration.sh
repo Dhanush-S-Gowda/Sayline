@@ -181,7 +181,8 @@ install_desktop() {
     fi
 
     stop_instance org.nemodict.NeMoDict /NeMoDict org.nemodict.NeMoDict.Quit
-    stop_instance org.sayline.Sayline /Sayline org.sayline.Sayline.Quit
+    # The setup window installs from inside the running app: that one stays.
+    [[ ${1:-} == --keep-running ]] || stop_instance org.sayline.Sayline /Sayline org.sayline.Sayline.Quit
     "$here/usr/bin/sayline" --migrate-state
 
     mkdir -p "$data/sayline"
@@ -266,8 +267,12 @@ load_kwin_script() {
         sleep 0.1
     done
     [[ "$loaded" == true ]] || die "KWin did not load the Sayline shortcut script."
-    say "Press Ctrl+Space to dictate."
-    say "If Ctrl+Space belongs to another program, assign it in System Settings: KWin, 'Sayline: toggle dictation'."
+    # What KDE holds: the user's own choice stays. Not written yet: the default.
+    local keys
+    keys="$(kreadconfig --file kglobalshortcutsrc --group kwin --key SaylineToggle)"
+    if [[ $keys == __absent ]]; then keys=Ctrl+Space; else keys="${keys%%,*}"; keys="${keys%%[[:cntrl:]]*}"; keys="${keys%%\\t*}"; fi
+    if [[ -n "$keys" && "$keys" != none ]]; then say "Press $keys to dictate."; fi
+    say "To change it, or if another program holds it: System Settings, KWin, 'Sayline: toggle dictation'."
     [[ -z "$(ydotool_problem)" ]] || say "$ydotool_hint"
 }
 
@@ -431,6 +436,6 @@ case "$1" in
     --setup) setup "${2:-}" ;;
     --check) check ;;
     --fetch-model) fetch_model ;;
-    --install) install_desktop ;;
+    --install) install_desktop "${2:-}" ;;
     --uninstall) uninstall_desktop ;;
 esac

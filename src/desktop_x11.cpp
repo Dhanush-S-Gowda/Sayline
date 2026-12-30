@@ -1,5 +1,6 @@
 #include "desktop_x11.h"
 #include "runtime.h"
+#include <QPointer>
 #include <QSocketNotifier>
 // Last: these define None, Bool and Status.
 #ifdef SAYLINE_X11
@@ -19,31 +20,56 @@ Display *display() {
     return d;
 }
 }
-bool grabToggle(QObject *context, std::function<void()> toggle) {
+namespace {
+KeyCode grabbedKey = 0;
+unsigned grabbedModifiers = 0;
+QPointer<QSocketNotifier> listener;
+std::function<void()> pressed;
+// Caps Lock and Num Lock count as modifiers: take every combination.
+constexpr unsigned lockStates[] = {0u, unsigned(LockMask), unsigned(Mod2Mask), unsigned(LockMask | Mod2Mask)};
+void ungrab(Display *d, KeyCode key, unsigned modifiers) {
+    for (unsigned locks : lockStates) XUngrabKey(d, key, modifiers | locks, DefaultRootWindow(d));
+}
+}
+bool grabToggle(QObject *context, std::function<void()> toggle, const char *name, unsigned modifiers) {
     auto *d = display();
     if (!d) return false;
-    const auto key = XKeysymToKeycode(d, XK_space);
+    pressed = std::move(toggle);
+    if (!listener) {
+        listener = new QSocketNotifier(ConnectionNumber(d), QSocketNotifier::Read, context);
+        QObject::connect(listener.data(), &QSocketNotifier::activated, context, [d] {
+            static Time released = 0;
+            while (XPending(d)) {
+                XEvent event;
+                XNextEvent(d, &event);
+                if (event.type == KeyRelease) released = event.xkey.time;
+                // A held key repeats as release and press at the same moment.
+                else if (event.type == KeyPress && event.xkey.time != released && pressed) pressed();
+            }
+        });
+    }
+    const auto key = XKeysymToKeycode(d, XStringToKeysym(name));
+    if (!key) return false;
+    if (key == grabbedKey && modifiers == grabbedModifiers) return true;
     const auto previous = XSetErrorHandler(noteRefusal);
     refused = false;
-    // Caps Lock and Num Lock count as modifiers: take every combination.
-    for (unsigned locks : {0u, unsigned(LockMask), unsigned(Mod2Mask), unsigned(LockMask | Mod2Mask)})
-        XGrabKey(d, key, ControlMask | locks, DefaultRootWindow(d), False, GrabModeAsync, GrabModeAsync);
+    for (unsigned locks : lockStates)
+        XGrabKey(d, key, modifiers | locks, DefaultRootWindow(d), False, GrabModeAsync, GrabModeAsync);
+    XSync(d, False);
+    if (refused) ungrab(d, key, modifiers);
+    else if (grabbedKey) ungrab(d, grabbedKey, grabbedModifiers);
     XSync(d, False);
     XSetErrorHandler(previous);
     if (refused) { runtimeEvent("shortcut.taken"); return false; }
-    auto *notifier = new QSocketNotifier(ConnectionNumber(d), QSocketNotifier::Read, context);
-    QObject::connect(notifier, &QSocketNotifier::activated, context, [d, toggle] {
-        static Time released = 0;
-        while (XPending(d)) {
-            XEvent event;
-            XNextEvent(d, &event);
-            if (event.type == KeyRelease) released = event.xkey.time;
-            // A held key repeats as release and press at the same moment.
-            else if (event.type == KeyPress && event.xkey.time != released) toggle();
-        }
-    });
-    XFlush(d);
+    grabbedKey = key; grabbedModifiers = modifiers;
     return true;
+}
+void releaseToggle() {
+    auto *d = display();
+    if (!d || !grabbedKey) return;
+    ungrab(d, grabbedKey, grabbedModifiers);
+    XFlush(d);
+    grabbedKey = 0;
 }
 void inputShape(WId window, const QRect &rect) {
     auto *d = display();
@@ -54,7 +80,8 @@ void inputShape(WId window, const QRect &rect) {
     XFlush(d);
 }
 #else
-bool grabToggle(QObject *, std::function<void()>) { return false; }
+bool grabToggle(QObject *, std::function<void()>, const char *, unsigned) { return false; }
+void releaseToggle() {}
 void inputShape(WId, const QRect &) {}
 #endif
 }

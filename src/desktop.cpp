@@ -1,6 +1,7 @@
 #include "desktop.h"
 #include <QDir>
 #include <QGuiApplication>
+#include <QHash>
 #include <QMetaProperty>
 #include <QQuickWindow>
 #include <QStandardPaths>
@@ -15,6 +16,22 @@ QString speechServer() {
     const auto local = qEnvironmentVariable("LOCALAPPDATA");
     if (!local.isEmpty()) usual << local + "/Programs/NeMoSpeech/bin";
     return QStandardPaths::findExecutable(name, usual);
+}
+QString keysymName(int key) {
+    if (key >= Qt::Key_A && key <= Qt::Key_Z) return QString(QChar('a' + key - Qt::Key_A));
+    if (key >= Qt::Key_0 && key <= Qt::Key_9) return QString(QChar('0' + key - Qt::Key_0));
+    if (key >= Qt::Key_F1 && key <= Qt::Key_F24) return "F" + QString::number(key - Qt::Key_F1 + 1);
+    static const QHash<int, QString> names{
+        {Qt::Key_Space, "space"}, {Qt::Key_Return, "Return"}, {Qt::Key_Tab, "Tab"},
+        {Qt::Key_Insert, "Insert"}, {Qt::Key_Delete, "Delete"}, {Qt::Key_Backspace, "BackSpace"},
+        {Qt::Key_Home, "Home"}, {Qt::Key_End, "End"}, {Qt::Key_PageUp, "Page_Up"}, {Qt::Key_PageDown, "Page_Down"},
+        {Qt::Key_Left, "Left"}, {Qt::Key_Right, "Right"}, {Qt::Key_Up, "Up"}, {Qt::Key_Down, "Down"},
+        {Qt::Key_Comma, "comma"}, {Qt::Key_Period, "period"}, {Qt::Key_Slash, "slash"},
+        {Qt::Key_Semicolon, "semicolon"}, {Qt::Key_Apostrophe, "apostrophe"}, {Qt::Key_Minus, "minus"},
+        {Qt::Key_Equal, "equal"}, {Qt::Key_BracketLeft, "bracketleft"}, {Qt::Key_BracketRight, "bracketright"},
+        {Qt::Key_Backslash, "backslash"}, {Qt::Key_QuoteLeft, "grave"}, {Qt::Key_Pause, "Pause"},
+        {Qt::Key_Print, "Print"}};
+    return names.value(key);
 }
 QString copiedStatus() {
 #ifdef Q_OS_MACOS

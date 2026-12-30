@@ -13,10 +13,10 @@ function files(dir) {
     });
 }
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
-function forbid(names, pattern, why) {
+function forbid(names, pattern, why, allowed = () => false) {
     for (const name of names) {
         read(name).split('\n').forEach((line, i) => {
-            if (pattern.test(line)) failures.push(`${name}:${i + 1}: ${why}: ${line.trim().slice(0, 120)}`);
+            if (pattern.test(line) && !allowed(name, line)) failures.push(`${name}:${i + 1}: ${why}: ${line.trim().slice(0, 120)}`);
         });
     }
 }
@@ -25,9 +25,16 @@ const code = [...files('src'), ...files('engine'), ...files('qml')];
 const program = code.filter(f => !f.endsWith('CMakeLists.txt'));
 assert(native.length > 5 && program.length > 8, 'no sources found: the check would check nothing');
 
+// The setup window, at the user's click, runs two scripts and fetches two pinned
+// files. Nothing else may, and these exact lines only.
+const installs = [/start\("sh", \{path, "--version", engineVersion,/, /start\("bash", \{m_sources\.integration, "--install",/];
+const downloads = [/"https:\/\/raw\.githubusercontent\.com\/NVIDIA\/NeMo-Speech\.cpp\/v%1\/scripts\/"/,
+                   /"https:\/\/huggingface\.co\/ggml-org\/SmolLM2-135M-GGUF\/resolve\/"/];
+const setupLine = patterns => (name, line) => name === 'src/setup.cpp' && patterns.some(p => p.test(line));
+
 // No shell: a transcript must never be interpreted as a command.
 forbid(native, /(?<![\w.])(system|popen|wordexp)\s*\(|\bexec(l|lp|le)\s*\(|startCommand|QProcess::execute|["'](\/usr)?(\/bin\/)?(ba|da|z)?sh["']/,
-       'shell or command-line execution');
+       'shell or command-line execution', setupLine(installs));
 
 // Process arguments are visible to every user: no dictated text in them.
 for (const name of native) {
@@ -37,8 +44,8 @@ for (const name of native) {
             failures.push(`${name}: dictated text in process arguments: ${match[0].slice(0, 160)}`);
 }
 
-// Nothing leaves the machine. Build files may fetch exactly the two pinned dependencies.
-forbid(program, /\bhttps?:\/\/(?!(127\.0\.0\.1|localhost)\b)|\bwss?:\/\/(?!(127\.0\.0\.1|localhost)\b)/, 'non-local URL');
+// Nothing of the user leaves the machine. Build files may fetch exactly the two pinned dependencies.
+forbid(program, /\bhttps?:\/\/(?!(127\.0\.0\.1|localhost)\b)|\bwss?:\/\/(?!(127\.0\.0\.1|localhost)\b)/, 'non-local URL', setupLine(downloads));
 const allowed = [
     'https://github.com/ggml-org/llama.cpp/archive/refs/tags/b13759.tar.gz',
     'https://github.com/festvox/flite/archive/6c9f20dc915b17f5619340069889db0aa007fcdc.tar.gz'];

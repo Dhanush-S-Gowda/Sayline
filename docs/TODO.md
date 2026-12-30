@@ -46,9 +46,11 @@ words got capitals. Not used. If it is offered, then only as a choice of the use
   become Sayline). With "saline = Sayline" the medical word can no longer be dictated.
 - With both "Prime" and "Velmora Prime" listed, a misheard "vel mora prime" is not
   corrected, because a heard listed word is never replaced.
-- The wait after the stop was over 40 s for 60 s of speech when the computer was busy: the
-  speech server was slower than speech (0.31 s per second of audio when idle, 1.14 s with 8
-  busy threads). To be measured again on a quiet computer.
+- The wait after the stop, measured on a quiet laptop (Intel Core i5-1235U, 16 GB, no GPU, Fedora 44,
+  balanced power profile, December 2026, LibriSpeech streamed in real time): the speech engine is
+  done 0.3 to 0.4 s after the stop; one minute of speech sent at once takes 10 to 15 s. Earlier,
+  with the computer busy, 60 s of speech waited over 40 s (0.31 s per second of audio when idle,
+  1.14 s with 8 busy threads).
 - macOS: the speech server outlives a crash of the app (not a normal end).
 - Off KDE there is no tray icon: `sayline --quit` ends the app.
 

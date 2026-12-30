@@ -62,6 +62,13 @@ target_link_libraries(controller-test PRIVATE sayline-core Qt6::Gui Qt6::Test)
 add_test(NAME controller COMMAND controller-test)
 sayline_test(controller controller 600)
 
+add_executable(setup-test setup_test.cpp common/sandbox.h)
+target_include_directories(setup-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(setup-test PRIVATE sayline-core Qt6::Gui Qt6::Test)
+target_compile_definitions(setup-test PRIVATE SAYLINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME setup COMMAND setup-test)
+sayline_test(setup controller 300)
+
 find_package(Qt6 REQUIRED COMPONENTS Network WebSockets Gui)
 add_executable(audio-test audio_test.cpp common/sandbox.h)
 target_include_directories(audio-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

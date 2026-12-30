@@ -33,7 +33,7 @@ esac
 window=yes
 for argument in "$@"; do
     case "$argument" in
-        --paste | --paste=* | --prune-history | --migrate-state | --quit | -h | --help | --help-all | -v | --version)
+        --paste | --paste=* | --prune-history | --migrate-state | --quit | --shortcut | --shortcut=* | -h | --help | --help-all | -v | --version)
             window=no ;;
     esac
 done
@@ -49,6 +49,8 @@ fi
 # The bundled Qt takes its files from qt.conf only; another Qt's settings break it.
 unset QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH \
     QT_QPA_PLATFORMTHEME QT_QUICK_CONTROLS_STYLE QT_STYLE_OVERRIDE
-# The AppImage's own variables are not for the programs Sayline starts.
+# The AppImage's own variables are not for the programs Sayline starts. The setup
+# window needs the file's path; the app takes this one out again.
+export SAYLINE_APPIMAGE="${APPIMAGE:-}"
 unset APPDIR APPIMAGE ARGV0 OWD
 exec "$here/usr/bin/sayline" "$@"

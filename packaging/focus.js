@@ -18,11 +18,13 @@ function isOwn(window) {
     var name = String(window.resourceClass).toLowerCase();
     return name === "org.sayline.sayline" || name === "sayline";
 }
-// The words window is an ordinary window of the app, known by its title.
-function isWords(window) {
-    return isOwn(window) && String(window.caption).indexOf("Sayline words") === 0;
+// The words and setup windows are ordinary windows of the app, known by their titles.
+function isOrdinary(window) {
+    if (!isOwn(window)) return false;
+    var caption = String(window.caption);
+    return caption.indexOf("Sayline words") === 0 || caption.indexOf("Sayline setup") === 0;
 }
-function isOverlay(window) { return isOwn(window) && !isWords(window); }
+function isOverlay(window) { return isOwn(window) && !isOrdinary(window); }
 function enforceOverlay(window) {
     window.keepAbove = true;
     window.minimized = false;
@@ -51,7 +53,7 @@ function keepPlace(window) {
 }
 function placeOverlay(window, targetId) {
     // The surface can disappear while this asynchronous D-Bus call is pending,
-    // or turn out to be the words window.
+    // or turn out to be an ordinary window.
     if (!findWindow(String(window.internalId)) || !isOverlay(window)) return;
     var target = findWindow(targetId);
     if (!target || isOverlay(target)) target = workspace.activeWindow;
@@ -87,7 +89,7 @@ function configureOverlay(window) {
             });
             if (window.frameGeometryChanged) window.frameGeometryChanged.connect(function() { keepPlace(window); });
             if (window.captionChanged) window.captionChanged.connect(function() {
-                if (isWords(window)) release(window);
+                if (isOrdinary(window)) release(window);
             });
             event("overlay_configured", JSON.stringify({pid: Number(window.pid),
                   window: id, resourceClass: String(window.resourceClass), keepAbove: window.keepAbove}));
@@ -112,13 +114,13 @@ function release(window) {
         }
         if (workspace.activeWindow === window) reportFocus(window);
     } catch (error) {
-        event("error", "Words window: " + String(error));
+        event("error", "Own window: " + String(error));
     }
 }
 // The desktop, panels and the like take no pasted text: they count as no app.
-// Neither does the words window: a dictation must not end up in the list.
+// Neither do the app's own windows: a dictation must not end up in them.
 function appId(window) {
-    var app = window && !(isWords(window) || window.desktopWindow || window.dock || window.splash || window.onScreenDisplay
+    var app = window && !(isOrdinary(window) || window.desktopWindow || window.dock || window.splash || window.onScreenDisplay
                           || window.notification || window.criticalNotification);
     return app ? String(window.internalId) : "";
 }

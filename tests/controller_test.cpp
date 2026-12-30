@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include "common/sandbox.h"
 #include "controller.h"
+#include "setup.h"
 #include "runtime.h"
 
 using Words = std::vector<std::string>;
@@ -188,11 +189,88 @@ private slots:
         QVERIFY(info >= 0);
         QCOMPARE(QByteArray(m.classInfo(info).value()), QByteArray("org.sayline.Sayline"));
         for (const auto *slot : {"Toggle()", "ToggleOnWindow(QString)", "PlacementTarget()", "Quit()",
-                                 "Focus(QString,QString,QString)", "BridgeEvent(QString,QString,QString)"}) {
+                                 "Focus(QString,QString,QString)", "BridgeEvent(QString,QString,QString)", "Words()", "Settings()"}) {
             const int i = m.indexOfSlot(slot);
             QVERIFY2(i >= 0, slot);
             QCOMPARE(m.method(i).access(), QMetaMethod::Public);
         }
+    }
+
+    // --- what a dictation needs ---
+    // A Setup that finds its files in the box. The engine is silent, so that asking
+    // it for its models leaves no trace.
+    std::unique_ptr<Setup> needs(bool engine, bool speech, bool language) {
+        QDir(box.path("models")).removeRecursively();
+        QFile::remove(box.path("bin/nemo-speech"));
+        if (engine) {
+            box.write("bin/nemo-speech", "#!/bin/sh\nexit 1\n");
+            QFile::setPermissions(box.path("bin/nemo-speech"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        }
+        qputenv("NEMO_SPEECH_MODEL_DIR", box.path("models").toUtf8());
+        if (speech) {
+            const auto revision = box.path("models/nvidia/nemotron-speech-streaming-en-0.6b/abc");
+            QDir().mkpath(revision);
+            box.write("models/nvidia/nemotron-speech-streaming-en-0.6b/abc/model.gguf", "x");
+        }
+        box.write("language.gguf", "x");
+        qputenv("SAYLINE_LM", box.path(language ? "language.gguf" : "none.gguf").toUtf8());
+        auto setup = std::make_unique<Setup>();
+        QFile::remove(box.path("keys.log"));  // it asked ydotool whether it works
+        c->setSetup(setup.get());
+        return setup;
+    }
+    void nothingStartsWithoutTheEngineAndTheModel_data() {
+        QTest::addColumn<bool>("engine");
+        QTest::addColumn<bool>("speech");
+        QTest::newRow("no engine") << false << true;
+        QTest::newRow("no speech model") << true << false;
+    }
+    void nothingStartsWithoutTheEngineAndTheModel() {
+        QFETCH(bool, engine);
+        QFETCH(bool, speech);
+        const auto setup = needs(engine, speech, true);
+        QSignalSpy asked(c.get(), &Controller::settingsRequested);
+        c->Toggle();
+        QCOMPARE(asked.size(), 1);
+        QCOMPARE(c->stage(), QString("hidden"));
+        QCOMPARE(c->m_backend.state(), QProcess::NotRunning);
+        QVERIFY(c->m_sessionId.isEmpty());
+        QVERIFY(!c->startBackend());  // nor when a lost connection is taken up again
+        QCOMPARE(c->m_backend.state(), QProcess::NotRunning);
+        c->setSetup(nullptr);
+    }
+    void withBothADictationStarts() {
+        const auto setup = needs(true, true, true);
+        QSignalSpy asked(c.get(), &Controller::settingsRequested);
+        c->Toggle();
+        QCOMPARE(asked.size(), 0);
+        QCOMPARE(c->stage(), QString("preparing"));
+        c->Toggle();
+        c->setSetup(nullptr);
+    }
+    void toggleIsIgnoredWhileAShortcutIsRecorded() {
+        const auto setup = needs(true, true, true);
+        setup->setRecording(true);
+        QSignalSpy asked(c.get(), &Controller::settingsRequested);
+        c->Toggle();
+        c->ToggleOnWindow("editor");
+        QCOMPARE(c->stage(), QString("hidden"));
+        QCOMPARE(asked.size(), 0);
+        QVERIFY(c->m_sessionId.isEmpty());
+        setup->setRecording(false);
+        c->setSetup(nullptr);
+    }
+    void theMissingLanguageModelIsMentionedOnce() {
+        plan->factoryThrows = true;
+        auto setup = needs(true, true, false);
+        listen(); say("first"); stop();
+        QVERIFY(published("first", "Pasted. Basic punctuation only: see Settings"));
+        QTRY_COMPARE_WITH_TIMEOUT(c->stage(), QString("hidden"), 5000);
+        box.reset();
+        setup = needs(true, true, false);
+        listen(); say("second"); stop();
+        QVERIFY(published("second", "Pasted"));
+        c->setSetup(nullptr);
     }
 
     // --- spoken punctuation is gone ---

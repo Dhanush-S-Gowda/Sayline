@@ -64,8 +64,8 @@ unset SAYLINE_MODEL_URL
 
 # ---- what dictation needs, faked: the speech server and its model
 cp /t/nemo-speech "$HOME/.local/bin/"; chmod +x "$HOME/.local/bin/nemo-speech"
-mkdir -p "$XDG_CACHE_HOME/nemo-speech/models/nvidia/nemotron-test"
-touch "$XDG_CACHE_HOME/nemo-speech/models/nvidia/nemotron-test/model.gguf"
+mkdir -p "$XDG_CACHE_HOME/nemo-speech/models/nvidia/nemotron-speech-streaming-en-0.6b/test"
+touch "$XDG_CACHE_HOME/nemo-speech/models/nvidia/nemotron-speech-streaming-en-0.6b/test/model.gguf"
 export SAYLINE_LM=/models/model.gguf
 
 out=$("$a" --check 2>&1); code=$?; printf '%s\n' "$out"
@@ -89,7 +89,7 @@ round() {  # name, expected binding
     command=$(gsettings get "$media.custom-keybinding:$ours" command)
     check_that "install-$1" "[[ $code == 0 && \"$binding\" == \"'$2'\" ]] && gsettings get $media custom-keybindings | grep -q sayline" \
         "shortcut $binding" "exit $code, binding $binding"
-    check_that "files-$1" "grep -q 'appimage-extract-and-run --background' \"$XDG_DATA_HOME/dbus-1/services/org.sayline.Sayline.service\" && grep -q '^Actions=words;' \"$XDG_DATA_HOME/applications/org.sayline.Sayline.desktop\" && grep -q -- '--words\$' \"$XDG_DATA_HOME/applications/org.sayline.Sayline.desktop\" && ! grep -q '^Exec=sayline' \"$XDG_DATA_HOME/applications/org.sayline.Sayline.desktop\"" \
+    check_that "files-$1" "grep -q 'appimage-extract-and-run --background' \"$XDG_DATA_HOME/dbus-1/services/org.sayline.Sayline.service\" && grep -q '^Actions=words;' \"$XDG_DATA_HOME/applications/org.sayline.Sayline.desktop\" && grep -q -- '--words\$' \"$XDG_DATA_HOME/applications/org.sayline.Sayline.desktop\" && grep -q -- '--settings\$' \"$XDG_DATA_HOME/applications/org.sayline.Sayline.desktop\" && ! grep -q '^Exec=sayline' \"$XDG_DATA_HOME/applications/org.sayline.Sayline.desktop\"" \
         "service, menu entry with Edit words" "$command"
     "$a" --install >/dev/null 2>&1
     check_that "reinstall-$1" "[[ \$(gsettings get $media custom-keybindings | grep -o sayline | wc -l) == 1 ]]" "listed once" ""
@@ -103,6 +103,19 @@ gsettings set "$media.custom-keybinding:$theirs" name "'Theirs'"
 gsettings set "$media.custom-keybinding:$theirs" command "'xterm'"
 gsettings set "$media.custom-keybinding:$theirs" binding "'<Primary>space'"
 round taken '<Control><Alt>space'
+
+# ---- the shortcut, changed from the app
+"$a" --install >/dev/null 2>&1
+out=$("$a" --shortcut Ctrl+Alt+D 2>&1); code=$?; printf '%s\n' "$out"
+binding=$(gsettings get "$media.custom-keybinding:$ours" binding)
+check_that shortcut-change "[[ $code == 0 && \"$binding\" == \"'<Control><Alt>d'\" ]]" "$binding" "exit $code, binding $binding"
+out=$("$a" --shortcut Ctrl+Space 2>&1); code=$?; printf '%s\n' "$out"  # theirs holds it
+binding=$(gsettings get "$media.custom-keybinding:$ours" binding)
+check_that shortcut-taken "[[ $code == 1 && \"$binding\" == \"'<Control><Alt>d'\" ]]" "refused, the old one stays" "exit $code, binding $binding"
+"$a" --install >/dev/null 2>&1
+binding=$(gsettings get "$media.custom-keybinding:$ours" binding)
+check_that shortcut-reinstall "[[ \"$binding\" == \"'<Control><Alt>d'\" ]]" "kept by a second --install" "binding $binding"
+"$a" --uninstall
 
 # ---- dictation, started by the shortcut's own command
 "$a" --install >/dev/null 2>&1
@@ -126,6 +139,10 @@ check_that child-env "[[ -z \"$leaks\" ]] && grep -q '^USER_MARKER=kept' \"$HOME
 "$a" --words >"$HOME/words.log" 2>&1 &
 sleep 6; shot words
 check_that words "grep -q . <<< \"\$(ls /tmp/shots/words.png)\"" "asked for the words window, see the screenshot" "$(tail -3 "$HOME/words.log")"
+# The setup window's "Menu entry and shortcut": the running app stays.
+pid=$(pgrep -f 'usr/bin/sayline' | head -n1)
+out=$("$a" --install --keep-running 2>&1); code=$?; printf '%s\n' "$out"
+check_that install-running "[[ $code == 0 ]] && kill -0 $pid" "installed, the app kept running" "exit $code, pid $pid"
 out=$(env -u DISPLAY -u WAYLAND_DISPLAY timeout 60 "$a" --quit 2>&1); code=$?; printf '%s\n' "$out"; sleep 1
 check_that quit-no-display "[[ $code == 0 ]]" "the running app is stopped without a display" "exit $code"
 "$a" --uninstall

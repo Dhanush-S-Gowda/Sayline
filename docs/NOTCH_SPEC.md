@@ -4,7 +4,7 @@ The contract between the engine, the controller, the window and the tests. If
 code and this file disagree, the code is wrong.
 
 ## What the user sees
-1. Ctrl+Space: a small black notch slides out of the top edge, centred on the
+1. Ctrl+Space (once set up, see "Setup window"): a small black notch slides out of the top edge, centred on the
    screen. On KDE it is the monitor of the window in use; elsewhere it is the
    monitor under the mouse pointer. Nothing else is shown yet.
 2. At the first recognised words, a panel grows downwards out of the notch, as
@@ -43,9 +43,9 @@ All properties notify with `changed()`.
 Methods for the window only: `EditWords()`. It is not on D-Bus.
 
 D-Bus interface `org.sayline.Sayline` at `/Sayline`: `Toggle`, `ToggleOnWindow`,
-`PlacementTarget`, `Words`, `Quit`, `Focus` and `BridgeEvent`. `Words` opens the
-words window (see "Editing the words"). `Focus` and `BridgeEvent` are for the KWin
-script only.
+`PlacementTarget`, `Words`, `Settings`, `Quit`, `Focus` and `BridgeEvent`. `Words` opens the
+words window (see "Editing the words"). `Settings` opens the setup window (see "Setup window").
+`Focus` and `BridgeEvent` are for the KWin script only.
 
 Stages: `hidden` → `preparing` → `listening` → `finishing` → `done` → `hidden`.
 `done` lasts 1400 ms. `error` stays until the next toggle, which goes to `hidden`.
@@ -58,7 +58,7 @@ A toggle during `finishing` is remembered and starts a new session after the pas
 Sayline has one code base. Four parts differ: the shortcut, the placement of the
 notch, the clipboard and the paste. Everything else is the same.
 
-| System | Ctrl+Space (Option+Space on macOS) | Text goes | Status |
+| System | Ctrl+Space (Option+Space on macOS; changed in the setup window) | Text goes | Status |
 |---|---|---|---|
 | KDE Plasma 6 on Wayland | KWin script (`--install` or `scripts/install-kde.sh`) | pasted with `ydotool` when it works, else copied | tested |
 | Other Linux desktops (GNOME, X11, others) | X11 grab on X11; the GlobalShortcuts portal on Wayland; on GNOME `--install` sets a custom shortcut; else bind `--toggle` yourself | copied: `Copied, press Ctrl+V` | not tested on every desktop |
@@ -75,7 +75,8 @@ notch, the clipboard and the paste. Everything else is the same.
   for. The notch is placed by Qt: top centre of the screen under the pointer,
   each time it is shown. On Wayland without XWayland the compositor may decide
   the position.
-- Idle shutdown (5 min without a session or a window open): on KDE Sayline exits,
+- Idle shutdown (5 min without a session or a window open, and not while the setup window is
+  installing): on KDE Sayline exits,
   and the next shortcut starts it again. Elsewhere it stops the speech server and
   frees the model, and keeps running, because it holds the shortcut or the clipboard.
 - The notch never keeps the focus on any system (see the window section).
@@ -88,6 +89,13 @@ notch, the clipboard and the paste. Everything else is the same.
 - `never`: nothing is pasted on any system; the text is only copied.
 - `sayline --paste never` and `sayline --paste auto` write it and exit, without starting the
   app, the microphone or a model. Any other value is refused with an error and exit code 1.
+- `<GenericConfigLocation>/sayline/settings.ini`, section `[shortcut]`, key `toggle`: the keys,
+  for example `Ctrl+Space`. Default `Ctrl+Space`, or `Alt+Space` on macOS. Written by the setup
+  window and by `--shortcut KEYS`; `--shortcut` saves and exits, and a running app takes the new
+  keys after a restart.
+- `<GenericConfigLocation>/sayline/settings.ini`, section `[setup]`, key `done`: `true` once the
+  setup window has been closed (or Done pressed) with the speech engine and speech model in place.
+  Until then a start without `--toggle` or `--background` opens the setup window.
 
 ## Focus (KDE)
 - A session needs the KWin bridge to be connected, not a focused app. If the bridge
@@ -132,6 +140,34 @@ notch, the clipboard and the paste. Everything else is the same.
 - A dictation that is running is not interrupted. The next session reads the file
   again and uses the new words.
 
+## Setup window (qml/SetupWindow.qml, src/setup.cpp)
+- Title `Sayline setup`. Like the words window (see `ownWindow` in controller.cpp), it is not an
+  app: it is never a paste target, and a dictation that ends while it is active is only copied.
+- Required: the speech engine (`nemo-speech` 0.3.0) and the speech model (`nemotron-en`). These
+  two alone decide `canDictate()`. Optional: the language model (SmolLM2), and `desktop` (menu
+  entry, D-Bus activation, shortcut and clean-up timer), which is offered only when running from
+  an AppImage.
+- It opens: on a start without `--toggle` or `--background` while `[setup] done` is not set; when a
+  dictation is asked for and a required part is missing (event `session.needs_setup`: no dictation
+  and no silent download); with `--settings`; with the D-Bus method `Settings`.
+- Install: the button queues every missing or failed part and runs them in order: engine, speech
+  model, language model, desktop. Each part is checked after it finishes. If the engine fails, the
+  speech model is taken off the queue. Cancel stops the running part; the parts not yet started go
+  back to missing.
+- How the parts are installed: the engine by the pinned installer, whose SHA-256 is checked before
+  it runs (see docs/MODELS.md); the speech model by `nemo-speech pull nemotron-en`, with progress
+  measured from the size of the `*.gguf.partial` file; the language model by HTTPS download,
+  resumed from `.partial`, and its SHA-256 is checked before the file takes its name; the desktop
+  part by the AppImage's `integration.sh --install --keep-running`.
+- Shortcut: Change records new keys, which need one key plus Ctrl, Alt or Meta. While keys are
+  recorded, the present shortcut does nothing. Recording ends on Cancel, when the window closes, or
+  after 30 s. Where the desktop holds the shortcut itself (other Wayland desktops), the window
+  shows "Open system settings" instead of Change.
+- Paste: the switch writes `[output] paste`, `auto` or `never`.
+- Done calls `setup.finish()`, which writes `[setup] done`. Closing the window does the same when
+  the required parts are there.
+- While the setup window is open or installing, the idle shutdown waits.
+
 ## Audio
 - Nothing said while `listening` is lost because the recogniser is slow or hangs up. The
   app keeps the session's audio in memory until the session ends, never on disk.
@@ -154,7 +190,8 @@ notch, the clipboard and the paste. Everything else is the same.
 - Final text: the engine's `finish()`.
 - No language model file, or it fails: the final text is the recogniser's own
   text with the user's corrections applied (see Engine). Dictation must never fail
-  because of the language model.
+  because of the language model. Once per app start, the end of a dictation without the language
+  model adds ". Basic punctuation only: see Settings" to its status, shown for 3.5 s.
 - If the engine takes longer than 15 s to finish, use `formatted` + `pending`; if
   these were made from an older transcript, use `heard`, so that no word is lost.
 - Publish with `ClipboardWriter` (it verifies that the clipboard holds exactly the
@@ -210,6 +247,7 @@ notch, the clipboard and the paste. Everything else is the same.
 
 ## Files on the user's machine
 - Language model: `$SAYLINE_LM`, else `<GenericDataLocation>/sayline/models/SmolLM2-135M-Q8_0.gguf`.
+  A file found there is used as it is; the SHA-256 is checked only when the setup window downloads it.
 - The user's words: `$SAYLINE_WORDS`, else `<GenericConfigLocation>/sayline/words.txt`
   (on Linux `~/.config/sayline/words.txt`). Read at every session start; files up to 1 MiB
   are read completely. If the default file does not exist it is created with a short

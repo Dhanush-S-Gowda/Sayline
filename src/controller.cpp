@@ -1,6 +1,7 @@
 #include "controller.h"
 #include "pastekeys.h"
 #include "runtime.h"
+#include "setup.h"
 #include "words.h"
 #include <QUuid>
 #include <QAudioDevice>
@@ -43,10 +44,9 @@ QString historyPath() {
     return stateDirectory() + "/transcripts";
 }
 void pruneHistory() { pruneSessionHistory(); }
-// The window the user edits their words in takes no dictation.
-bool inWordsWindow() {
-    const auto *window = QGuiApplication::focusWindow();
-    return window && window->objectName() == "wordsWindow";
+// The app's own windows take no dictation.
+bool ownWindow(const QWindow *window) {
+    return window && (window->objectName() == "wordsWindow" || window->objectName() == "setupWindow");
 }
 // Read at every session start.
 std::vector<std::string> readWords() {
@@ -159,10 +159,11 @@ Controller::Controller(QObject *parent, FormatterFactory factory)
     });
     connect(&m_poll, &QTimer::timeout, this, &Controller::pollReady);
     connect(&m_idle, &QTimer::timeout, this, [this] {
-        // Not while the user is at the words window.
+        // Not while the user is at one of the app's windows, or something is installing.
+        if (m_setup && m_setup->busy()) { m_idle.start(); return; }
         const auto windows = QGuiApplication::topLevelWindows();
         for (const auto *window : windows)
-            if (window->objectName() == "wordsWindow" && window->isVisible()) { m_idle.start(); return; }
+            if (ownWindow(window) && window->isVisible()) { m_idle.start(); return; }
         // Off KDE this process holds the shortcut, and on X11 the clipboard: it stays.
         if (m_kde) beginExit();
         else release();
@@ -272,6 +273,7 @@ QString Controller::PlacementTarget() const {
 void Controller::toggleForWindow(const QString &windowId) {
     runtimeEvent("shortcut.toggle", {{"shown", m_shown}, {"phase", int(m_phase)}});
     if (m_phase == Exiting) return;
+    if (m_setup && m_setup->recording()) return;  // the keys are being chosen, not used
     emit shortcutSoundRequested();
     if (!m_shown) {
         m_placementTarget = windowId;
@@ -355,6 +357,7 @@ void Controller::EditWords() {
     emit wordsRequested();
 }
 void Controller::Words() { EditWords(); }
+void Controller::Settings() { emit settingsRequested(); }
 QString Controller::stage() const {
     switch (m_phase) {
     case WaitingForFocus: case Loading: case Connecting: return m_shown ? "preparing" : "hidden";
@@ -419,6 +422,13 @@ void Controller::feedFormatter() {
         formatter().post(m_sessionNumber, m_words, heard());
 }
 void Controller::startSession() {
+    // Never a dictation, and never a silent download, without what it needs.
+    if (m_setup && !m_setup->canDictate()) {
+        runtimeEvent("session.needs_setup");
+        m_restart = false; m_idle.start();
+        emit settingsRequested();
+        return;
+    }
     m_idle.stop(); m_doneTimer.stop(); m_restart = false; m_shown = true;
     m_phase = Idle;  // a quiet earlier failure must not swallow this session's
     m_transcript.clear();
@@ -469,6 +479,10 @@ bool Controller::startBackend() {
     const auto program = desktop::speechServer();
     if (program.isEmpty()) {
         fail("nemo-speech not found. Install 0.3.0: github.com/NVIDIA/NeMo-Speech.cpp");
+        return false;
+    }
+    if (m_setup && !m_setup->canDictate()) {
+        fail("The speech model is missing. Open Sayline's settings.");
         return false;
     }
     m_backendLog.clear();
@@ -749,7 +763,7 @@ void Controller::publishText(const QString &text) {
 }
 // Only paste keys, once, for the app that has focus now. Never a deletion.
 void Controller::sendPasteKeys() {
-    if (!m_paste || inWordsWindow() || (m_kde && m_focusId.isEmpty())) { endSession(desktop::copiedStatus()); return; }
+    if (!m_paste || ownWindow(QGuiApplication::focusWindow()) || (m_kde && m_focusId.isEmpty())) { endSession(desktop::copiedStatus()); return; }
     if (!m_kde) {
         // Windows and macOS send the keys themselves; elsewhere it stays copied.
         const bool sent = desktop::paste();
@@ -764,8 +778,15 @@ void Controller::sendPasteKeys() {
 }
 void Controller::endSession(const QString &status) {
     m_keyDeadline.stop(); m_injecting = false;
-    m_doneTimer.start();
-    setPhase(Idle, status);
+    auto shown = status;
+    int time = 1400;
+    if (m_setup && !m_toldLanguage && m_setup->languageMissing()) {
+        m_toldLanguage = true;
+        shown += ". Basic punctuation only: see Settings";
+        time = 3500;
+    }
+    m_doneTimer.start(time);
+    setPhase(Idle, shown);
     if (m_restart) startSession();
 }
 void Controller::fail(const QString &message, bool keepWords) {

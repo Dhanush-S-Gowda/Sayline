@@ -32,6 +32,15 @@ else result install FAIL "exit $code"; fi
 run --install > "$HOME/install2.log" 2>&1 && result reinstall PASS "exit 0" || { result reinstall FAIL ""; cat "$HOME/install2.log"; }
 [ "$(qdbus org.kde.KWin /Scripting org.kde.kwin.Scripting.isScriptLoaded sayline-shortcut)" = true ] \
     && result kwin-script PASS loaded || result kwin-script FAIL "not loaded"
+run --shortcut Ctrl+Alt+D || result shortcut-set FAIL ""
+for _ in $(seq 50); do grep -q '^SaylineToggle=Ctrl+Alt+D,' "$XDG_CONFIG_HOME/kglobalshortcutsrc" && break; sleep 0.2; done
+if grep -q '^SaylineToggle=Ctrl+Alt+D,' "$XDG_CONFIG_HOME/kglobalshortcutsrc"; then result shortcut-change PASS "kept by KDE"
+else result shortcut-change FAIL "$(grep Sayline "$XDG_CONFIG_HOME/kglobalshortcutsrc")"; fi
+if run --shortcut Alt+Tab; then result shortcut-taken FAIL "accepted KWin's own"; else result shortcut-taken PASS "refused"; fi
+if run --install 2>&1 | grep -qx 'Press Ctrl+Alt+D to dictate.' && grep -q '^SaylineToggle=Ctrl+Alt+D,' "$XDG_CONFIG_HOME/kglobalshortcutsrc"; then
+    result shortcut-reinstall PASS "kept and named"
+else result shortcut-reinstall FAIL "$(grep Sayline "$XDG_CONFIG_HOME/kglobalshortcutsrc")"; fi
+run --shortcut Ctrl+Space || result shortcut-back FAIL ""
 grep -q 'enable --now sayline-history-cleanup.timer' "$HOME/systemctl.log" && result timer PASS "enabled (fake systemctl)" || result timer FAIL ""
 
 foot -e sleep 600 >"$HOME/foot.log" 2>&1 &
@@ -78,6 +87,9 @@ else result paste-content FAIL "$(cat "$HOME/selection") / $(cat "$HOME/keys.log
 leaks=$(cat "$HOME"/child-env.* | grep -E '^(LD_LIBRARY_PATH|QT_PLUGIN_PATH|QML_IMPORT_PATH|QML2_IMPORT_PATH|QT_QPA_PLATFORM_PLUGIN_PATH|APPDIR|APPIMAGE|ARGV0|OWD)=' | sort -u | tr '\n' ' ')
 if [ -z "$leaks" ] && grep -q '^USER_MARKER=kept' "$HOME/child-env.nemo-speech"; then result child-env PASS "no AppImage or Qt variables; user's own kept"
 else result child-env FAIL "$leaks"; fi
+if run --install --keep-running > "$HOME/install3.log" 2>&1 && qdbus | grep -q org.sayline.Sayline; then
+    result install-running PASS "installed, the app kept running"
+else result install-running FAIL "$(tail -3 "$HOME/install3.log" | tr '\n' ' ')"; fi
 quit
 mv "$HOME/fakes/ydotool" /tmp/run/ydotool.off
 if command -v ydotool >/dev/null; then result no-ydotool INFO "distribution ydotool present"; fi

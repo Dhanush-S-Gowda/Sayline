@@ -11,6 +11,7 @@
 #include <QQuickImageProvider>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QTextDocumentFragment>
 #include "common/sandbox.h"
@@ -219,6 +220,122 @@ struct Words {
     void type(const QString &text) const { for (const QChar c : text) QTest::keyClick(window, c.toLatin1()); }
     bool focused(const char *name) const { return find(name) && window->activeFocusItem() == find(name); }
     QByteArray file() const { return Sandbox::instance().read("words-window.txt"); }
+};
+
+// qml/SetupWindow.qml over a fake `setup`.
+class FakeSetup : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantList items MEMBER items NOTIFY changed)
+    Q_PROPERTY(bool ready READ ready NOTIFY changed)
+    Q_PROPERTY(bool complete READ complete NOTIFY changed)
+    Q_PROPERTY(bool busy MEMBER busy NOTIFY changed)
+    Q_PROPERTY(QString shortcut MEMBER shortcut NOTIFY changed)
+    Q_PROPERTY(bool shortcutEditable MEMBER editable NOTIFY changed)
+    Q_PROPERTY(QString shortcutNote MEMBER note NOTIFY changed)
+    Q_PROPERTY(QString shortcutError MEMBER error NOTIFY changed)
+    Q_PROPERTY(bool paste MEMBER paste NOTIFY changed)
+    Q_PROPERTY(QString pasteNote MEMBER pasteNote NOTIFY changed)
+public:
+    FakeSetup() {
+        add("engine", "Speech engine", "Runs the models on this computer.", "40 MB", true);
+        add("speech", "Speech model", "Turns your voice into text.", "1.1 GB", true);
+        add("language", "Language model", "Adds punctuation and fixes small mistakes.", "270 MB", false);
+    }
+    void add(const QString &id, const QString &name, const QString &purpose, const QString &size, bool required) {
+        items << QVariantMap{{"id", id}, {"name", name}, {"purpose", purpose}, {"size", size},
+                             {"required", required}, {"state", "missing"}, {"progress", -1.0}, {"detail", ""}};
+    }
+    void set(int i, const QString &state, double progress = -1, const QString &detail = {}) {
+        auto item = items[i].toMap();
+        item["state"] = state; item["progress"] = progress; item["detail"] = detail;
+        items[i] = item;
+        emit changed();
+    }
+    void all(const QString &state) { for (int i = 0; i < items.size(); ++i) set(i, state); }
+    bool has(bool required) const {
+        for (const auto &v : items) {
+            const auto item = v.toMap();
+            if ((!required || item["required"].toBool()) && item["state"] != "ready") return false;
+        }
+        return true;
+    }
+    bool ready() const { return has(true); }
+    bool complete() const { return has(false); }
+    Q_INVOKABLE void refresh() { calls << "refresh"; }
+    Q_INVOKABLE void install() { calls << "install"; }
+    Q_INVOKABLE void cancel() { calls << "cancel"; }
+    Q_INVOKABLE void finish() { calls << "finish"; }
+    Q_INVOKABLE void openShortcutSettings() { calls << "settings"; }
+    Q_INVOKABLE bool setShortcut(const QString &text) {
+        asked << text;
+        error = refuse ? "Another app already uses " + text + "." : QString();
+        if (!refuse) shortcut = text;
+        emit changed();
+        return !refuse;
+    }
+    QVariantList items;
+    QStringList calls, asked;
+    QString shortcut = "Ctrl+Space", note, error, pasteNote = "Sayline always copies the text to the clipboard.";
+    bool busy = false, editable = true, paste = true, refuse = false;
+signals:
+    void changed();
+};
+
+struct SetupPage {
+    FakeSetup setup;
+    Model model;
+    std::unique_ptr<QQmlApplicationEngine> engine;
+    QQuickWindow *window = nullptr;
+
+    SetupPage() {
+        engine = std::make_unique<QQmlApplicationEngine>();
+        QObject::connect(engine.get(), &QQmlEngine::warnings, engine.get(), [](const QList<QQmlError> &w) {
+            for (const auto &e : w) g_warnings << e.toString();
+        });
+        engine->rootContext()->setContextProperty("setup", &setup);
+        engine->rootContext()->setContextProperty("dictation", &model);
+        engine->load(QUrl::fromLocalFile(SAYLINE_SOURCE_DIR "/qml/SetupWindow.qml"));
+        if (!engine->rootObjects().isEmpty()) window = qobject_cast<QQuickWindow *>(engine->rootObjects().first());
+    }
+    ~SetupPage() { engine.reset(); }
+    bool open() {
+        if (!window || !QMetaObject::invokeMethod(window, "open")) return false;
+        const bool active = QTest::qWaitForWindowActive(window);
+        QTest::qWait(30);
+        return active;
+    }
+    QList<QQuickItem *> all(const QString &name) const {
+        QList<QQuickItem *> out;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (item->objectName() == name && item->isVisible()) out << item;
+            for (auto *child : item->childItems()) walk(child);
+        };
+        walk(window->contentItem());
+        return out;
+    }
+    QQuickItem *find(const char *name) const { return all(name).value(0); }
+    QString textOf(const char *name, int i = 0) const {
+        const auto found = all(name);
+        return i < found.size() ? found[i]->property("text").toString() : QString();
+    }
+    void click(const char *name) const {
+        QTest::qWait(30);
+        auto *item = find(name);
+        QVERIFY2(item && shown(item), name);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                          item->mapToScene({item->width() / 2, item->height() / 2}).toPoint());
+        QTest::qWait(30);
+    }
+    void key(Qt::Key key, Qt::KeyboardModifiers modifiers = {}) const {
+        QTest::keyClick(window, key, modifiers);
+        QTest::qWait(10);
+    }
+    bool focused(const char *name) const { return find(name) && window->activeFocusItem() == find(name); }
+    bool tabTo(const char *name) const {
+        for (int i = 0; i < 12 && !focused(name); ++i) key(Qt::Key_Tab);
+        return focused(name);
+    }
+    bool recording() const { return window->property("recording").toBool(); }
 };
 
 // Nothing real is ever opened.
@@ -1076,6 +1193,290 @@ private slots:
         w.click(w.all("removeButton").at(15));
         QCOMPARE(w.list->entries().size(), 59);
         QVERIFY(std::abs(view->property("contentY").toDouble() - at) < 2);
+    }
+    // --- the setup window ---
+    void theSetupWindowIsOrdinaryAndCanBeOpenedTwice() {
+        SetupPage s;
+        QVERIFY(s.window);
+        QVERIFY(!s.window->isVisible());
+        QCOMPARE(s.window->title(), QString("Sayline setup"));
+        QCOMPARE(s.window->objectName(), QString("setupWindow"));
+        QVERIFY(s.open());
+        QVERIFY(s.focused("mainButton"));
+        QVERIFY(s.open());
+        QVERIFY(s.focused("mainButton"));
+        QCOMPARE(s.setup.calls, QStringList({"refresh", "refresh"}));
+        s.key(Qt::Key_Escape);
+        QVERIFY(!s.window->isVisible());
+        QVERIFY(s.open());
+        QCOMPARE(s.all("setupItem").size(), 3);
+    }
+    void theFirstStartOffersToInstallEverything() {
+        SetupPage s;
+        QVERIFY(s.open());
+        QCOMPARE(s.textOf("mainButton"), QString("Install \u00b7 1.4 GB"));
+        QVERIFY(!s.find("doneButton"));
+        QVERIFY(s.textOf("introText").contains("stays on this computer"));
+        QVERIFY(!s.find("readyText"));
+        QCOMPARE(s.textOf("itemState", 0), QString("Not installed \u00b7 Required"));
+        QCOMPARE(s.textOf("itemState", 2), QString("Not installed \u00b7 Optional: better punctuation"));
+        QCOMPARE(s.all("glyph-missing").size(), 3);
+        QVERIFY(!s.find("itemProgress"));
+        s.click("mainButton");
+        QCOMPARE(s.setup.calls.last(), QString("install"));
+    }
+    void installingShowsProgressAndMovesNothing() {
+        SetupPage s;
+        QVERIFY(s.open());
+        const auto words = s.find("wordsButton")->mapToScene({});
+        const auto main = s.find("mainButton")->mapToScene({});
+        s.setup.busy = true;
+        s.setup.set(0, "ready");
+        s.setup.set(1, "installing", 0.42);
+        s.setup.set(2, "waiting");
+        QTest::qWait(50);
+        QCOMPARE(s.find("wordsButton")->mapToScene({}), words);
+        QCOMPARE(s.find("mainButton")->mapToScene({}), main);
+        QCOMPARE(s.textOf("mainButton"), QString("Cancel"));
+        QVERIFY(!s.find("doneButton"));
+        QVERIFY(s.find("closingNote")->opacity() > 0.9);
+        QCOMPARE(s.textOf("itemState", 1), QString("Installing 42% \u00b7 Required"));
+        QCOMPARE(s.all("glyph-ready").size(), 1);
+        QCOMPARE(s.all("glyph-installing").size(), 1);
+        QCOMPARE(s.all("glyph-waiting").size(), 1);
+        QCOMPARE(s.all("itemProgress").size(), 1);
+        auto *bar = QAccessible::queryAccessibleInterface(s.find("itemProgress"));
+        QVERIFY(bar && bar->valueInterface());
+        QCOMPARE(bar->role(), QAccessible::ProgressBar);
+        QCOMPARE(bar->text(QAccessible::Name), QString("Speech model progress"));
+        QCOMPARE(bar->valueInterface()->currentValue().toDouble(), 42.0);
+        s.setup.set(1, "installing", -1);
+        QCOMPARE(s.textOf("itemState", 1), QString("Installing\u2026 \u00b7 Required"));
+        s.click("mainButton");
+        QCOMPARE(s.setup.calls.last(), QString("cancel"));
+    }
+    void aFailureSaysWhyAndCanBeTriedAgain() {
+        SetupPage s;
+        QVERIFY(s.open());
+        s.setup.set(0, "ready");
+        s.setup.set(1, "failed", -1, "<b>No connection.</b>");
+        QCOMPARE(s.textOf("mainButton"), QString("Try again"));
+        QCOMPARE(s.textOf("itemDetail"), QString("<b>No connection.</b>"));
+        QCOMPARE(s.find("itemDetail")->property("textFormat").toInt(), int(Qt::PlainText));
+        QCOMPARE(s.all("glyph-failed").size(), 1);
+        s.click("mainButton");
+        QCOMPARE(s.setup.calls.last(), QString("install"));
+    }
+    void withOnlyTheOptionalPartMissingBothAreOffered() {
+        SetupPage s;
+        QVERIFY(s.open());
+        s.setup.set(0, "ready");
+        s.setup.set(1, "ready");
+        QCOMPARE(s.textOf("mainButton"), QString("Install \u00b7 270 MB"));
+        QCOMPARE(s.textOf("readyText"), QString("Ready. Press Ctrl+Space and speak."));
+        s.click("mainButton");
+        QCOMPARE(s.setup.calls.last(), QString("install"));
+        s.click("doneButton");
+        QCOMPARE(s.setup.calls.last(), QString("finish"));
+        QVERIFY(!s.window->isVisible());
+    }
+    void whenAllIsReadyDoneFinishesAndCloses() {
+        SetupPage s;
+        QVERIFY(s.open());
+        s.setup.all("ready");
+        QCOMPARE(s.textOf("mainButton"), QString("Done"));
+        QVERIFY(!s.find("doneButton"));
+        s.key(Qt::Key_Return);
+        QCOMPARE(s.setup.calls.last(), QString("finish"));
+        QVERIFY(!s.window->isVisible());
+    }
+    void aShortcutIsRecorded() {
+        SetupPage s;
+        QVERIFY(s.open());
+        QVERIFY(s.tabTo("changeButton"));
+        s.key(Qt::Key_Return);
+        QVERIFY(s.recording());
+        QVERIFY(s.focused("recorder"));
+        s.key(Qt::Key_D, Qt::MetaModifier | Qt::ShiftModifier);
+        QCOMPARE(s.setup.asked, QStringList("Meta+Shift+D"));
+        QVERIFY(!s.recording());
+        QVERIFY(s.focused("changeButton"));
+        QCOMPARE(s.all("keyCap").size(), 3);
+        s.click("changeButton");
+        s.key(Qt::Key_F9, Qt::ControlModifier | Qt::AltModifier);
+        QCOMPARE(s.setup.asked.last(), QString("Ctrl+Alt+F9"));
+        s.click("changeButton");
+        s.key(Qt::Key_Escape, Qt::ControlModifier);
+        QCOMPARE(s.setup.asked.last(), QString("Ctrl+Esc"));
+    }
+    void aRefusedShortcutSaysWhyAndCanBeRepeated() {
+        SetupPage s;
+        s.setup.refuse = true;
+        QVERIFY(s.open());
+        QVERIFY(!s.find("shortcutError"));
+        s.click("changeButton");
+        s.key(Qt::Key_Space, Qt::AltModifier);
+        QVERIFY(s.recording());
+        QCOMPARE(s.textOf("shortcutError"), QString("Another app already uses Alt+Space."));
+        s.setup.refuse = false;
+        s.key(Qt::Key_J, Qt::AltModifier);
+        QVERIFY(!s.recording());
+        QVERIFY(!s.find("shortcutError"));
+        QCOMPARE(s.setup.shortcut, QString("Alt+J"));
+    }
+    void recordingIsCancelledAndKeepsItsKeys() {
+        SetupPage s;
+        QVERIFY(s.open());
+        s.click("changeButton");
+        s.key(Qt::Key_Escape);  // the recording, not the window
+        QVERIFY(!s.recording());
+        QVERIFY(s.window->isVisible());
+        s.click("changeButton");
+        s.click("changeButton");  // now labelled Cancel
+        QVERIFY(!s.recording());
+        s.click("changeButton");
+        s.key(Qt::Key_Tab);  // leaves, as everywhere
+        QVERIFY(!s.recording());
+        QVERIFY(!s.focused("recorder"));
+        QCOMPARE(s.setup.asked, QStringList());
+        s.setup.calls.clear();
+        s.click("changeButton");
+        s.key(Qt::Key_Return);
+        s.key(Qt::Key_Space);
+        QCOMPARE(s.setup.asked, QStringList({"Return"}));
+        QCOMPARE(s.setup.calls, QStringList());
+    }
+    void aLoneModifierIsOnlyShown() {
+        SetupPage s;
+        QVERIFY(s.open());
+        s.click("changeButton");
+        QTest::keyPress(s.window, Qt::Key_Control);
+        QCOMPARE(s.textOf("recorderText"), QString("Ctrl + \u2026"));
+        QTest::keyPress(s.window, Qt::Key_Shift, Qt::ControlModifier);
+        QCOMPARE(s.textOf("recorderText"), QString("Ctrl + Shift + \u2026"));
+        QTest::keyRelease(s.window, Qt::Key_Shift, Qt::ControlModifier | Qt::ShiftModifier);
+        QTest::keyRelease(s.window, Qt::Key_Control, Qt::ControlModifier);
+        QVERIFY(s.textOf("recorderText").startsWith("Press"));
+        QVERIFY(s.recording());
+        QCOMPARE(s.setup.asked, QStringList());
+    }
+    void theShortcutIsNamedAsThePlatformDoes() {
+        SetupPage s;
+        s.setup.shortcut = "Meta+Ctrl+Space";
+        emit s.setup.changed();
+        QVERIFY(s.open());
+        const auto names = [&](const char *platform) {
+            s.window->setProperty("platform", platform);
+            return s.window->property("shortcutText").toString();
+        };
+        QCOMPARE(names("linux"), QString("Meta+Ctrl+Space"));
+        QCOMPARE(names("windows"), QString("Win+Ctrl+Space"));
+        QCOMPARE(names("osx"), QString("\u2303\u2318Space"));
+    }
+    void aShortcutThatCannotBeChangedOffersTheSystemSettings() {
+        SetupPage s;
+        s.setup.editable = false;
+        s.setup.note = "Set it in the system settings.";
+        emit s.setup.changed();
+        QVERIFY(s.open());
+        QVERIFY(!s.find("changeButton"));
+        QCOMPARE(s.textOf("shortcutNote"), s.setup.note);
+        QVERIFY(s.tabTo("settingsButton"));
+        s.key(Qt::Key_Space);
+        QCOMPARE(s.setup.calls.last(), QString("settings"));
+    }
+    void theSwitchAndTheWordsWorkByMouseAndKeyboard() {
+        SetupPage s;
+        QVERIFY(s.open());
+        auto *toggle = s.find("pasteSwitch");
+        QCOMPARE(toggle->property("checked").toBool(), true);
+        QCOMPARE(s.textOf("pasteNote"), s.setup.pasteNote);
+        s.click("pasteSwitch");
+        QCOMPARE(s.setup.paste, false);
+        QVERIFY(s.tabTo("pasteSwitch"));
+        s.key(Qt::Key_Space);
+        QCOMPARE(s.setup.paste, true);
+        s.key(Qt::Key_Return);
+        QCOMPARE(s.setup.paste, false);
+        s.setup.paste = true;  // changed elsewhere
+        emit s.setup.changed();
+        QCOMPARE(toggle->property("checked").toBool(), true);
+        auto *accessible = QAccessible::queryAccessibleInterface(toggle);
+        QVERIFY(accessible && accessible->state().checkable && accessible->state().checked);
+        QVERIFY(s.tabTo("wordsButton"));
+        s.key(Qt::Key_Return);
+        QCOMPARE(s.model.edits, 1);
+    }
+    void theSetupPageScrollsWhenSmallOrLarge_data() {
+        QTest::addColumn<int>("points");
+        QTest::newRow("usual font") << 0;
+        QTest::newRow("large font") << 18;
+    }
+    void theSetupPageScrollsWhenSmallOrLarge() {
+        QFETCH(int, points);
+        const QFont before = QGuiApplication::font();
+        const auto restore = qScopeGuard([&] { QGuiApplication::setFont(before); });
+        if (points) { QFont large = before; large.setPointSize(points); QGuiApplication::setFont(large); }
+        SetupPage s;
+        s.setup.set(0, "ready");
+        s.setup.set(1, "ready");
+        QVERIFY(s.open());
+        s.window->resize(380, 440);
+        QTest::qWait(100);
+        auto *page = s.find("setupPage");
+        QVERIFY(page->property("contentHeight").toDouble() > page->height());
+        QVERIFY(shown(s.find("mainButton")) && shown(s.find("doneButton")));
+        QVERIFY(Window::rect(s.find("doneButton")).right() <= 380);
+        QVERIFY(Window::rect(s.find("mainButton")).bottom() <= 440);
+        QVERIFY(s.tabTo("wordsButton"));  // scrolled into view
+        QVERIFY(shown(s.find("wordsButton")));
+        QVERIFY(Window::rect(s.find("wordsButton")).bottom() <= Window::rect(page).bottom() + 0.5);
+        for (int i = 0; i < 40; ++i) s.key(Qt::Key_Up);
+        QCOMPARE(page->property("contentY").toDouble(), 0.0);
+        s.key(Qt::Key_PageDown);
+        QVERIFY(page->property("contentY").toDouble() > 0);
+    }
+    void setupScreenshots() {
+        const auto to = qEnvironmentVariable("SAYLINE_SHOTS");
+        if (to.isEmpty()) QSKIP("SAYLINE_SHOTS is not set");
+        SetupPage s;
+        const auto shot = [&](const char *name) {
+            QTest::qWait(150);
+            QVERIFY(s.window->grabWindow().save(to + "/" + name + ".png"));
+        };
+        QVERIFY(s.open());
+        shot("first");
+        s.setup.busy = true;
+        s.setup.set(0, "ready");
+        s.setup.set(1, "installing", 0.42, "460 MB of 1.1 GB");
+        s.setup.set(2, "waiting");
+        shot("installing");
+        s.setup.busy = false;
+        s.setup.set(1, "failed", -1, "The download stopped. Check the internet connection.");
+        s.setup.set(2, "missing");
+        shot("failed");
+        s.setup.set(1, "ready");
+        shot("optional");
+        s.setup.set(2, "ready");
+        shot("ready");
+        s.click("changeButton");
+        QTest::keyPress(s.window, Qt::Key_Control);
+        shot("recording");
+        s.key(Qt::Key_Escape);
+        s.setup.editable = false;
+        s.setup.note = "This desktop sets the shortcut itself.";
+        emit s.setup.changed();
+        s.setup.set(2, "missing");
+        s.window->resize(380, 440);
+        shot("small");
+        QFont large = QGuiApplication::font();
+        const auto restore = qScopeGuard([before = large] { QGuiApplication::setFont(before); });
+        large.setPointSize(18);
+        QGuiApplication::setFont(large);
+        SetupPage big;
+        QVERIFY(big.open());
+        QTest::qWait(150);
+        QVERIFY(big.window->grabWindow().save(to + "/large-font.png"));
     }
 };
 
